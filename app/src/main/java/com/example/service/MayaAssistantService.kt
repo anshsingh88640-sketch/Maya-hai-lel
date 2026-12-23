@@ -48,16 +48,20 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.AiTaskProfile
+import com.example.ai.ApiRouterManager
 import com.example.ai.GeminiAoedeVoiceClient
 import com.example.ai.GeminiApiGuardrails
 import com.example.ai.GeminiLiveAudioClient
 import com.example.ai.GeminiRestClient
 import com.example.ai.LowApiContextBuilder
 import com.example.ai.MayaToolRouter
+import com.example.ai.RouterRequest
 import com.example.audio.BiometricVerificationResult
 import com.example.audio.MayaAudioEngine
 import com.example.audio.MayaAudioState
 import com.example.audio.OfflineWakeWordEngine
+import com.example.engines.DiagnosticsRecoveryManager
 import com.example.audio.VoiceLockManager
 import com.example.security.MayaDeviceAdminReceiver
 import com.example.security.MayaWakeLockActivity
@@ -195,6 +199,7 @@ class MayaAssistantService : Service() {
 
     private lateinit var prefsRepo: SecurePreferencesRepository
     private lateinit var memoryRepo: MayaMemoryRepository
+    private lateinit var apiRouterManager: ApiRouterManager
     private lateinit var audioEngine: MayaAudioEngine
     private lateinit var geminiRest: GeminiRestClient
     private lateinit var liveAudioClient: GeminiLiveAudioClient
@@ -339,6 +344,7 @@ class MayaAssistantService : Service() {
     }
 
     private fun initAiAndSpeechEngines() {
+        apiRouterManager = ApiRouterManager(prefsRepo)
         geminiRest = GeminiRestClient(
             prefsRepo = prefsRepo,
             onModelAutoResolved = { resolvedModel ->
@@ -635,7 +641,8 @@ class MayaAssistantService : Service() {
      * the reply through Maya's single `AudioTrack` in Google's `Aoede` voice.
      */
     private fun handleFallbackVoiceUtterance(wav16kBytes: ByteArray, avgRms: Float) {
-        if (!currentSettings.hasGeminiKey || !isNetworkOnline()) return
+        val geminiKey = if (::apiRouterManager.isInitialized) apiRouterManager.getPrimaryGeminiKey() else currentSettings.geminiApiKey
+        if (geminiKey.isBlank() || !isNetworkOnline()) return
         if (audioEngine.isMayaActivelySpeaking) return
         lastActivityTimeMs.set(System.currentTimeMillis())
 
@@ -653,7 +660,7 @@ class MayaAssistantService : Service() {
             )
 
             val replyResult = geminiRest.generateReplyFromAudioWav(
-                apiKey = currentSettings.geminiApiKey,
+                apiKey = geminiKey,
                 wavBytes = wav16kBytes,
                 systemInstruction = prompt,
                 preferredModel = currentSettings.geminiModelId
@@ -1297,9 +1304,14 @@ class MayaAssistantService : Service() {
                     return@launch
                 }
             }
-            if (::aoedeVoiceClient.isInitialized) {
+            val ttsKey = if (::apiRouterManager.isInitialized) {
+                apiRouterManager.getPrimaryGeminiKey().ifBlank { currentSettings.geminiApiKey }
+            } else {
+                currentSettings.geminiApiKey
+            }
+            if (ttsKey.isNotBlank() && ::aoedeVoiceClient.isInitialized) {
                 aoedeVoiceClient.speakInAoedeVoice(
-                    apiKey = currentSettings.geminiApiKey,
+                    apiKey = ttsKey,
                     textToSpeak = text,
                     bhaav = bhaav
                 )
@@ -1581,7 +1593,6 @@ class MayaAssistantService : Service() {
                 // Instant wake reconnect if the Live WebSocket auto-slept after 20s of inactivity
                 if (::liveAudioClient.isInitialized &&
                     !liveAudioClient.isSocketConnectingOrReady &&
-                    currentSettings.hasGeminiKey &&
                     isNetworkOnline() &&
                     !isMicManuallyMuted
                 ) {
@@ -1612,6 +1623,21 @@ class MayaAssistantService : Service() {
             },
             onFallbackUtteranceCaptured = { wavBytes, avgRms ->
                 handleFallbackVoiceUtterance(wavBytes, avgRms)
+            },
+            onMicCaptureStatusChanged = { status, bytesCaptured ->
+                val showAlert = status.contains("Missing", true) ||
+                    status.contains("Denied", true) ||
+                    status.contains("Lost", true) ||
+                    status.contains("0 B", true) ||
+                    status.contains("Error", true) ||
+                    status.contains("Failed", true)
+                MayaRuntimeBus.update { current ->
+                    current.copy(
+                        micCaptureStatus = status,
+                        micBytesSent = if (current.micBytesSent == 0L) bytesCaptured else current.micBytesSent,
+                        statusBanner = if (showAlert) status else current.statusBanner
+                    )
+                }
             }
         )
     }
@@ -1663,8 +1689,18 @@ class MayaAssistantService : Service() {
         fastCachedWake: Boolean = false
     ) {
         currentSettings = prefsRepo.readSync()
-        if (!currentSettings.hasGeminiKey || !isNetworkOnline()) {
+        val liveKey = if (::apiRouterManager.isInitialized) {
+            apiRouterManager.getPrimaryGeminiKey().ifBlank { currentSettings.geminiApiKey }
+        } else {
+            currentSettings.geminiApiKey
+        }
+        if (liveKey.isBlank() || !isNetworkOnline()) {
             audioEngine.setRestFallbackCaptureMode(false)
+            if (::liveAudioClient.isInitialized && !liveAudioClient.isLiveSessionReady) {
+                MayaRuntimeBus.update {
+                    it.copy(wsConnectionStatus = if (!isNetworkOnline()) "Disconnected (Offline)" else "Disconnected")
+                }
+            }
             return
         }
         if (!::liveAudioClient.isInitialized) return
@@ -1679,12 +1715,12 @@ class MayaAssistantService : Service() {
             )
             if (fastCachedWake) {
                 liveAudioClient.connectFastFromCache(
-                    apiKey = currentSettings.geminiApiKey,
+                    apiKey = liveKey,
                     systemInstruction = livePrompt
                 )
             } else {
                 liveAudioClient.connect(
-                    apiKey = currentSettings.geminiApiKey,
+                    apiKey = liveKey,
                     systemInstruction = livePrompt,
                     forceRefreshModels = forceReconnect
                 )
@@ -1694,7 +1730,11 @@ class MayaAssistantService : Service() {
 
     private fun refreshHybridConnectionState() {
         currentSettings = prefsRepo.readSync()
-        val hasKey = currentSettings.hasGeminiKey
+        val hasKey = if (::apiRouterManager.isInitialized) {
+            apiRouterManager.hasAnyConfiguredProvider() || currentSettings.hasGeminiKey
+        } else {
+            currentSettings.hasGeminiKey
+        }
         val online = isNetworkOnline()
         val snap = MayaRuntimeBus.snapshot.value
         val activeModel = if (::liveAudioClient.isInitialized && liveAudioClient.isLiveSessionReady) {
@@ -1705,7 +1745,7 @@ class MayaAssistantService : Service() {
 
         val nextState = when {
             snap.isAutoSleeping -> EngineConnectionState.SLEEPING
-            hasKey && online -> EngineConnectionState.HYBRID_CLOUD_READY
+            online -> EngineConnectionState.HYBRID_CLOUD_READY
             else -> EngineConnectionState.OFFLINE_LOCAL_READY
         }
 
@@ -1973,51 +2013,37 @@ class MayaAssistantService : Service() {
                 return@launch
             }
 
-            // 3. Real-Time Dynamic Sentient Thoughts & Google `Aoede` Voice
-            if (!currentSettings.hasGeminiKey || !isNetworkOnline()) {
-                val offlineNotice = if (!currentSettings.hasGeminiKey) {
-                    "Ansh, abhi cloud AI provider configure nahi hai — offline phone controls, Creator templates, Docs aur Scheduler abhi bhi ready hain!"
-                } else {
-                    "Ansh, abhi internet offline lag raha hai — offline phone controls, Docs, Creator templates aur Scheduler chalte rahenge. Net aate hi Aoede voice live ho jayegi."
-                }
+            // 3. Separate text chat routing from Live WebSocket voice!
+            if (!isNetworkOnline()) {
+                val offlineNotice = "Ansh, abhi internet offline lag raha hai — offline phone controls, Docs, Creator templates aur Scheduler chalte rahenge."
                 refreshHybridConnectionState()
                 speakMayaReply(offlineNotice, MayaBhaavTag.CARING)
                 return@launch
             }
 
-            // Ultra-fast primary path: send typed message as `clientContent` (`turnComplete: true`) over
-            // the active Gemini Live WebSocket so Maya replies out loud in Aoede AND updates text immediately!
-            if (::liveAudioClient.isInitialized) {
-                if (!liveAudioClient.isLiveSessionReady && !liveAudioClient.isSocketConnectingOrReady) {
-                    connectLiveSessionIfEligible(forceReconnect = false, fastCachedWake = true)
+            // If Live WebSocket is already Connected, ride it for instant Aoede voice + transcript.
+            // If WS is Disconnected / Reconnecting, do NOT block text chat waiting for WS!
+            if (::liveAudioClient.isInitialized && liveAudioClient.isLiveSessionReady) {
+                activeSpeakJob?.cancel()
+                activeMayaTurnStarted = false
+                if (::aoedeVoiceClient.isInitialized) aoedeVoiceClient.stopSpeaking()
+                audioEngine.stopPlaybackImmediately()
+                synchronized(liveTranscriptLock) { liveOutputTranscriptBuf.clear() }
+                MayaRuntimeBus.update {
+                    it.copy(
+                        connectionState = EngineConnectionState.HYBRID_CLOUD_READY,
+                        lastRouteUsed = "GEMINI LIVE AUDIO • AOEDE",
+                        lastConnectionError = null,
+                        statusBanner = null
+                    )
                 }
-                // Wait briefly (up to 2.8s) if Live WS is mid-handshake so the turn rides the same Live session
-                var waitedMs = 0L
-                while (!liveAudioClient.isLiveSessionReady && liveAudioClient.isSocketConnectingOrReady && waitedMs < 2800L) {
-                    delay(100L)
-                    waitedMs += 100L
-                }
-                if (liveAudioClient.isLiveSessionReady) {
-                    activeSpeakJob?.cancel()
-                    activeMayaTurnStarted = false
-                    if (::aoedeVoiceClient.isInitialized) aoedeVoiceClient.stopSpeaking()
-                    audioEngine.stopPlaybackImmediately()
-                    synchronized(liveTranscriptLock) { liveOutputTranscriptBuf.clear() }
-                    MayaRuntimeBus.update {
-                        it.copy(
-                            connectionState = EngineConnectionState.HYBRID_CLOUD_READY,
-                            lastRouteUsed = "GEMINI LIVE AUDIO • AOEDE",
-                            lastConnectionError = null,
-                            statusBanner = null
-                        )
-                    }
-                    if (liveAudioClient.sendTextTurn(userText, queueIfConnecting = true)) {
-                        return@launch
-                    }
+                if (liveAudioClient.sendTextTurn(userText, queueIfConnecting = false)) {
+                    return@launch
                 }
             }
 
-            // Automatic REST + Aoede fallback only if Live WebSocket could not connect
+            // Decoupled REST Multi-Provider Router (Gemini -> Groq -> OpenRouter -> Hugging Face)
+            // Never gated by slot-count == 0; works even while Live WS is Disconnected/Reconnecting.
             val emotionalMemories = runCatching {
                 LowApiContextBuilder.buildRelevantMemorySnippets(memoryRepo, userText, maxSnippets = 3)
             }.getOrDefault(emptyList())
@@ -2031,42 +2057,65 @@ class MayaAssistantService : Service() {
             MayaRuntimeBus.update {
                 it.copy(
                     connectionState = EngineConnectionState.CLOUD_THINKING,
-                    lastRouteUsed = "GEMINI 2.5 FLASH • AOEDE",
+                    lastRouteUsed = "AI ROUTER (Gemini → Fallback)",
                     lastConnectionError = null,
                     statusBanner = null
                 )
             }
 
-            val replyResult = aoedeVoiceClient.generateFreshReply(
-                apiKey = currentSettings.geminiApiKey,
-                userText = userText,
-                systemPrompt = systemPrompt,
-                preferredModel = currentSettings.geminiModelId
+            val routerResult = apiRouterManager.route(
+                RouterRequest(
+                    prompt = userText,
+                    systemInstruction = systemPrompt,
+                    taskProfile = AiTaskProfile.CHAT_OR_VOICE_TEXT,
+                    maxTokens = 700,
+                    temperature = 0.72
+                )
             )
 
-            replyResult.onSuccess { rawReply ->
-                val (parsedBhaav, cleanSpokenText) = MayaBhaavTag.parseAndStrip(rawReply, soul.suggestedBhaav)
+            routerResult.onSuccess { resp ->
+                if (resp.text.isNotBlank()) {
+                    val (parsedBhaav, cleanSpokenText) = MayaBhaavTag.parseAndStrip(resp.text, soul.suggestedBhaav)
+                    MayaRuntimeBus.update {
+                        it.copy(
+                            mood = parsedBhaav.mappedMood,
+                            displayMood = parsedBhaav.displayMood,
+                            activeBhaavLabel = parsedBhaav.displayName,
+                            vrmEmotionProfile = parsedBhaav.vrmProfile,
+                            lastRouteUsed = "${resp.provider.displayName} (${resp.modelId})",
+                            lastConnectionError = null,
+                            statusBanner = resp.fallbackNote
+                        )
+                    }
+                    refreshHybridConnectionState()
+                    speakMayaReply(cleanSpokenText, parsedBhaav)
+                    return@launch
+                }
+                // Empty response -> treat as provider failure and fall through to diagnostic notice
+                val emptyDiag = "Empty reply from ${resp.provider.displayName} (${resp.modelId})"
+                DiagnosticsRecoveryManager.recordDiagnosticEvent(applicationContext, "AI_ROUTER", emptyDiag)
+                val fallbackMsg = "Ansh, abhi cloud AI provider configure nahi hai — offline phone controls, Creator templates, Docs aur Scheduler abhi bhi ready hain!"
+                MayaRuntimeBus.recordTranscriptEntry(isUser = false, text = fallbackMsg, updateLastIfSameSender = false)
                 MayaRuntimeBus.update {
                     it.copy(
-                        mood = parsedBhaav.mappedMood,
-                        displayMood = parsedBhaav.displayMood,
-                        activeBhaavLabel = parsedBhaav.displayName,
-                        vrmEmotionProfile = parsedBhaav.vrmProfile,
-                        lastConnectionError = null,
-                        statusBanner = null
+                        liveSubtitle = fallbackMsg,
+                        lastConnectionError = emptyDiag,
+                        statusBanner = emptyDiag
                     )
                 }
                 refreshHybridConnectionState()
-                speakMayaReply(cleanSpokenText, parsedBhaav)
             }.onFailure { err ->
-                val errMsg = GeminiApiGuardrails.toUserMessage(err)
-                Log.w(TAG, "Gemini text reply fallback failed: $errMsg")
-                MayaRuntimeBus.recordTranscriptEntry(isUser = false, text = errMsg, updateLastIfSameSender = false)
+                val diagSummary = apiRouterManager.getLastDiagnosticSummary()
+                val errDetail = "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                DiagnosticsRecoveryManager.recordDiagnosticEvent(applicationContext, "AI_ROUTER", "$errDetail | $diagSummary")
+                Log.w(TAG, "All cloud AI providers failed: $errDetail")
+                val fallbackMsg = "Ansh, abhi cloud AI provider configure nahi hai — offline phone controls, Creator templates, Docs aur Scheduler abhi bhi ready hain!"
+                MayaRuntimeBus.recordTranscriptEntry(isUser = false, text = fallbackMsg, updateLastIfSameSender = false)
                 MayaRuntimeBus.update {
                     it.copy(
-                        liveSubtitle = errMsg,
-                        lastConnectionError = errMsg,
-                        statusBanner = errMsg
+                        liveSubtitle = fallbackMsg,
+                        lastConnectionError = diagSummary,
+                        statusBanner = "Cloud AI fallback failed — see Health diagnostics."
                     )
                 }
                 refreshHybridConnectionState()

@@ -168,19 +168,20 @@ class KnowledgeDocumentEngine(
             "Source: ${meta.first.title}\n$chunk"
         }
 
-        if (apiRouter.hasAnyConfiguredProvider()) {
-            val aiRes = apiRouter.route(
-                RouterRequest(
-                    systemInstruction = "Answer strictly using the provided document excerpts. Mention source titles and say clearly if something is not covered.",
-                    prompt = "Question: $q\n\nExcerpts:\n$contextBlock",
-                    taskProfile = AiTaskProfile.CODING_REASONING_STRUCTURED,
-                    maxTokens = 450,
-                    temperature = 0.25
-                )
+        val aiRes = apiRouter.route(
+            RouterRequest(
+                systemInstruction = "Answer strictly using the provided document excerpts. Mention source titles and say clearly if something is not covered.",
+                prompt = "Question: $q\n\nExcerpts:\n$contextBlock",
+                taskProfile = AiTaskProfile.CODING_REASONING_STRUCTURED,
+                maxTokens = 450,
+                temperature = 0.25
             )
-            if (aiRes.isSuccess) {
+        )
+        if (aiRes.isSuccess) {
+            val answerText = aiRes.getOrThrow().text
+            if (answerText.isNotBlank()) {
                 return@withContext DocumentQaResult(
-                    answer = aiRes.getOrThrow().text,
+                    answer = answerText,
                     matchedDocTitles = titles,
                     usedCloudAi = true
                 )

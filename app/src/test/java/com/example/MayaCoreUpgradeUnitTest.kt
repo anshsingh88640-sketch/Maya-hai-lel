@@ -2,6 +2,7 @@ package com.example
 
 import com.example.ai.ApiRouterManager
 import com.example.ai.EmotionalState
+import com.example.ai.GeminiLiveAudioClient
 import com.example.ai.MoodEngine
 import com.example.ai.NaturalLanguageHumanizer
 import com.example.db.MayaMemoryRepository
@@ -105,5 +106,15 @@ class MayaCoreUpgradeUnitTest {
         assertTrue(PhoneAutomationCoordinator.requiresConfirmation("SHARE"))
         assertTrue(PhoneAutomationCoordinator.requiresConfirmation("SECURITY"))
         assertFalse(PhoneAutomationCoordinator.requiresConfirmation("OPEN_APP"))
+    }
+
+    @Test
+    fun liveSocketReconnect_usesExponentialBackoffCappedAt30Seconds() {
+        assertEquals(1_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(1L))
+        assertEquals(2_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(2L))
+        assertEquals(4_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(3L))
+        assertEquals(8_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(4L))
+        assertEquals(16_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(5L))
+        assertEquals(30_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(20L))
     }
 }

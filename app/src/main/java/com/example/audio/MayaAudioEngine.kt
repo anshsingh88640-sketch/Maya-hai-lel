@@ -1,15 +1,20 @@
 package com.example.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +67,8 @@ class MayaAudioEngine(
     private val onAudioStateChanged: (MayaAudioState) -> Unit = {},
     private val onSpeechBurstStarted: () -> Unit = {},
     private val onPlaybackFinished: () -> Unit = {},
-    private val onFallbackUtteranceCaptured: (wav16kBytes: ByteArray, avgRms: Float) -> Unit = { _, _ -> }
+    private val onFallbackUtteranceCaptured: (wav16kBytes: ByteArray, avgRms: Float) -> Unit = { _, _ -> },
+    private val onMicCaptureStatusChanged: (status: String, bytesCaptured: Long) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "MayaAudioEngine"
@@ -83,6 +89,10 @@ class MayaAudioEngine(
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var recordJob: Job? = null
+    private var micZeroByteWatchdogJob: Job? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val totalBytesCaptured = AtomicLong(0L)
 
     private var audioTrack: AudioTrack? = null
     private var audioTrackSampleRate: Int = PLAYBACK_SAMPLE_RATE
@@ -157,11 +167,23 @@ class MayaAudioEngine(
 
     @SuppressLint("MissingPermission")
     fun startMicrophoneCapture(): Boolean {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "RECORD_AUDIO permission missing — microphone capture blocked.")
+            onMicCaptureStatusChanged("Mic Permission Missing", 0L)
+            return false
+        }
+
         if (isRecording.get() && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
             return true
         }
         if (isRecording.get()) {
             stopMicrophoneCapture()
+        }
+
+        if (!requestMicAudioFocus()) {
+            Log.w(TAG, "AudioFocus denied — another app/call holds microphone focus.")
+            onMicCaptureStatusChanged("Audio Focus Denied", 0L)
+            return false
         }
 
         val minBuf = AudioRecord.getMinBufferSize(
@@ -180,6 +202,8 @@ class MayaAudioEngine(
             )
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
+                abandonMicAudioFocus()
+                onMicCaptureStatusChanged("Mic Init Failed", 0L)
                 return false
             }
 
@@ -196,15 +220,35 @@ class MayaAudioEngine(
             }
 
             audioRecord = recorder
+            totalBytesCaptured.set(0L)
             recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                Log.w(TAG, "AudioRecord failed to enter RECORDSTATE_RECORDING (mic may be held by another app).")
+                stopMicrophoneCapture()
+                onMicCaptureStatusChanged("Mic Busy / 0 B Captured", 0L)
+                return false
+            }
+
             isRecording.set(true)
+            onMicCaptureStatusChanged("Listening (starting)", 0L)
             updateState(if (isSpeakingAudioTrack.get()) MayaAudioState.SPEAKING else MayaAudioState.LISTENING)
+
+            // 0-byte capture watchdog: surface clear telemetry if hardware yields 0 bytes after 2.5s
+            micZeroByteWatchdogJob?.cancel()
+            micZeroByteWatchdogJob = scope.launch(Dispatchers.IO) {
+                delay(2_500L)
+                if (isRecording.get() && totalBytesCaptured.get() == 0L) {
+                    Log.w(TAG, "0 bytes captured from AudioRecord after 2.5s.")
+                    onMicCaptureStatusChanged("0 B Captured — Check Mic Focus/Permission", 0L)
+                }
+            }
 
             recordJob = scope.launch(Dispatchers.IO) {
                 val frameBytes = ByteArray(1600) // 50ms chunks at 16kHz PCM16 Mono (ultra-low latency)
                 val preRollQueue = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
                 var isStreamingSpeechBurst = false
                 var lastSpeechEnergyMs = 0L
+                var emittedFirstBytes = false
 
                 val fallbackBuf = ByteArrayOutputStream()
                 var inFallbackSpeech = false
@@ -214,7 +258,20 @@ class MayaAudioEngine(
 
                 while (isActive && isRecording.get()) {
                     val read = recorder.read(frameBytes, 0, frameBytes.size)
-                    if (read <= 0) continue
+                    if (read <= 0) {
+                        if (read < 0) {
+                            Log.w(TAG, "AudioRecord read error code=$read")
+                            onMicCaptureStatusChanged("Mic Read Error ($read)", totalBytesCaptured.get())
+                            delay(80L)
+                        }
+                        continue
+                    }
+
+                    val capturedNow = totalBytesCaptured.addAndGet(read.toLong())
+                    if (!emittedFirstBytes) {
+                        emittedFirstBytes = true
+                        onMicCaptureStatusChanged("Capturing", capturedNow)
+                    }
 
                     // Echo guard while Maya's AudioTrack is playing + short 260ms tail
                     if (isMicGatedByAntiSelfTrigger) {
@@ -333,6 +390,8 @@ class MayaAudioEngine(
 
     fun stopMicrophoneCapture() {
         isRecording.set(false)
+        micZeroByteWatchdogJob?.cancel()
+        micZeroByteWatchdogJob = null
         recordJob?.cancel()
         recordJob = null
         runCatching { echoCanceler?.release() }
@@ -344,10 +403,41 @@ class MayaAudioEngine(
             audioRecord?.release()
         }
         audioRecord = null
+        abandonMicAudioFocus()
+        onMicCaptureStatusChanged("Stopped", totalBytesCaptured.get())
         if (!isSpeakingAudioTrack.get()) {
             updateState(MayaAudioState.IDLE)
             onVisualizerUpdate(List(BAR_COUNT) { 0.12f }, 0f, false)
         }
+    }
+
+    private fun requestMicAudioFocus(): Boolean {
+        val am = audioManager ?: return true
+        return runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        Log.w(TAG, "Audio focus lost (code=$change)")
+                        onMicCaptureStatusChanged("Audio Focus Lost", totalBytesCaptured.get())
+                    }
+                }
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }.getOrDefault(false)
+    }
+
+    private fun abandonMicAudioFocus() {
+        val am = audioManager ?: return
+        val req = audioFocusRequest ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+        audioFocusRequest = null
     }
 
     /**

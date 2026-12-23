@@ -253,6 +253,7 @@ data class MayaLiveSnapshot(
     val wsConnectionStatus: String = "Disconnected",
     val micBytesSent: Long = 0L,
     val audioChunksReceived: Long = 0L,
+    val micCaptureStatus: String = "Idle",
     val isNativeMicAvailable: Boolean = true,
     val isFfmpegReady: Boolean = true,
     val activeVoiceLabel: String = "Google Aoede Live",

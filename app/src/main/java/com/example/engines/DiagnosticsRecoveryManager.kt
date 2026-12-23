@@ -63,6 +63,22 @@ object DiagnosticsRecoveryManager {
         val file = File(context.filesDir, CRASH_LOG_FILE)
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val line = "[$ts] Thread=$threadName ${error.javaClass.simpleName}: ${error.message.orEmpty().take(240)}\n"
+        appendBoundedLog(file, line)
+    }
+
+    fun recordDiagnosticEvent(context: Context, tag: String, detail: String) {
+        val file = File(context.filesDir, CRASH_LOG_FILE)
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val safeDetail = detail
+            .replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]")
+            .replace(Regex("Bearer\\s+[A-Za-z0-9_\\-.]+"), "Bearer [REDACTED]")
+            .replace(Regex("AIza[0-9A-Za-z_\\-]{10,}"), "[REDACTED]")
+            .replace(Regex("(sk-|gsk_|hf_|ghp_)[0-9A-Za-z_\\-]{8,}"), "[REDACTED]")
+            .take(220)
+        appendBoundedLog(file, "[$ts] [$tag] $safeDetail\n")
+    }
+
+    private fun appendBoundedLog(file: File, line: String) {
         runCatching {
             if (file.exists() && file.length() > MAX_LOG_BYTES) {
                 val tail = file.readText().takeLast(6_000)
@@ -116,8 +132,13 @@ object DiagnosticsRecoveryManager {
         val freeGb = (stat?.availableBytes ?: 0L).toDouble() / (1024.0 * 1024.0 * 1024.0)
         val totalGb = (stat?.totalBytes ?: 0L).toDouble() / (1024.0 * 1024.0 * 1024.0)
 
-        val providerText = apiRouter.getProviderSummary()
-            .joinToString(" • ") { "${it.provider.displayName}: ${it.configuredKeyCount} slot(s)" }
+        val chainStatus = apiRouter.getProviderSummary()
+            .joinToString(" → ") { status ->
+                val state = if (status.configuredKeyCount > 0) "keyed(${status.configuredKeyCount})" else "auto-fallback"
+                "${status.provider.displayName}:$state"
+            }
+        val lastDiag = apiRouter.getLastDiagnosticSummary()
+        val providerText = "Router Active (no slot block) • $chainStatus\nLast Router Note: $lastDiag"
 
         return DeviceHealthSnapshot(
             batteryPercent = batteryPct,

@@ -59,7 +59,14 @@ class GeminiLiveAudioClient(
         private const val TELEMETRY_EMIT_MIN_INTERVAL_MS = 220L
         private const val EXTRA_NATIVE_AUDIO_PREVIEW = "models/gemini-2.5-flash-native-audio-preview"
         private const val EXTRA_NATIVE_AUDIO_LATEST = "models/gemini-2.5-flash-native-audio-preview-12-2025"
-        private const val MAX_TRANSIENT_WS_RETRIES = 1L
+        private const val MAX_TRANSIENT_WS_RETRIES = 5L
+        private const val INITIAL_RECONNECT_BACKOFF_MS = 1_000L
+        private const val MAX_RECONNECT_BACKOFF_MS = 30_000L
+
+        fun computeReconnectBackoffMs(attempt: Long): Long {
+            val shift = (attempt - 1L).coerceIn(0L, 5L).toInt()
+            return (INITIAL_RECONNECT_BACKOFF_MS shl shift).coerceAtMost(MAX_RECONNECT_BACKOFF_MS)
+        }
     }
 
     private enum class SetupSchemaProfile {
@@ -167,7 +174,7 @@ class GeminiLiveAudioClient(
         }
 
         isConnecting.set(true)
-        emitTelemetry("Discovering…", force = true)
+        emitTelemetry("Connecting", force = true)
         connectDiscoveryJob = scope.launch(Dispatchers.IO) {
             val resolved = modelResolver.resolveBestModelsBlocking(cleanedKey, forceRefresh = forceRefreshModels)
             if (isManuallyClosed.get()) return@launch
@@ -270,7 +277,7 @@ class GeminiLiveAudioClient(
      * Sends a typed text turn as `clientContent` (`turns` with `turnComplete: true`) over the active
      * Live session so Maya replies out loud in `Aoede` voice AND streams her transcript on screen.
      */
-    fun sendTextTurn(text: String, queueIfConnecting: Boolean = true): Boolean {
+    fun sendTextTurn(text: String, queueIfConnecting: Boolean = false): Boolean {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return false
         if (!isSetupComplete.get()) {
@@ -369,7 +376,12 @@ class GeminiLiveAudioClient(
         runCatching { prev?.close(1000, "Switching live model") }
 
         val shortModel = modelToTry.removePrefix("models/").take(22)
-        emitTelemetry("Connecting ($shortModel)…", force = true)
+        val stateLabel = if (transientReconnectCount.get() > 0L) {
+            "Reconnecting (${transientReconnectCount.get()}/$MAX_TRANSIENT_WS_RETRIES)…"
+        } else {
+            "Connecting"
+        }
+        emitTelemetry(stateLabel, force = true)
 
         val url = "$LIVE_WS_V1BETA?key=$currentApiKey"
         val req = Request.Builder().url(url).build()
@@ -451,7 +463,8 @@ class GeminiLiveAudioClient(
         val wasReady = isSetupComplete.getAndSet(false)
         isConnecting.set(false)
         webSocket = null
-        lastFailureDetail = "Code $code: ${reason.ifBlank { "closed" }}".take(80)
+        val safeReason = reason.replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]")
+        lastFailureDetail = "Code $code: ${safeReason.ifBlank { "closed" }}".take(96)
         onConnectedModelChanged(activeModelName, false)
 
         if (isManuallyClosed.get()) return
@@ -498,16 +511,16 @@ class GeminiLiveAudioClient(
                 failoverToNextModel("Model unavailable ($code): ${reason.ifBlank { "not found" }}")
             }
             isTransientBusyOrDrop -> {
-                // Strict Stage 1 Guardrail: max 1 quick retry with short backoff for transient 5xx / drops
                 val attempt = transientReconnectCount.incrementAndGet()
                 if (attempt <= MAX_TRANSIENT_WS_RETRIES) {
-                    emitTelemetry("Retrying once…", force = true)
-                    scheduleFastReconnect(GeminiApiGuardrails.TRANSIENT_RETRY_BACKOFF_MS)
+                    val backoffMs = computeReconnectBackoffMs(attempt)
+                    emitTelemetry("Reconnecting ($attempt/$MAX_TRANSIENT_WS_RETRIES) in ${backoffMs / 1000}s…", force = true)
+                    scheduleFastReconnect(backoffMs)
                 } else {
                     val honestMsg = classified?.userMessage
-                        ?: "Gemini Live connection dropped — please check your internet or try again."
+                        ?: "Gemini Live connection dropped after $MAX_TRANSIENT_WS_RETRIES retries — text chat remains available."
                     lastFailureDetail = honestMsg
-                    emitTelemetry("Connection Lost", force = true)
+                    emitTelemetry("Disconnected", force = true)
                     val rescuedTexts = synchronized(pendingLock) {
                         val copy = pendingTextTurns.toList()
                         pendingAudioChunks.clear()
@@ -523,28 +536,30 @@ class GeminiLiveAudioClient(
             !wasReady -> {
                 val attempt = transientReconnectCount.incrementAndGet()
                 if (attempt <= MAX_TRANSIENT_WS_RETRIES) {
-                    failoverToNextModel("WS $code: $reason")
+                    val backoffMs = computeReconnectBackoffMs(attempt)
+                    emitTelemetry("Reconnecting ($attempt/$MAX_TRANSIENT_WS_RETRIES)…", force = true)
+                    failoverToNextModel("WS $code: ${safeReason.ifBlank { "handshake failed" }}", retryDelayMs = backoffMs)
                 } else {
                     val honestMsg = classified?.userMessage
-                        ?: "Could not reach Gemini Live — please check your internet connection."
+                        ?: "Could not reach Gemini Live (WS $code) — text chat uses fallback router."
                     lastFailureDetail = honestMsg
-                    emitTelemetry("Offline / Error", force = true)
+                    emitTelemetry("Disconnected", force = true)
                     onFallbackToRestRequested(honestMsg)
                 }
             }
         }
     }
 
-    private fun failoverToNextModel(reason: String) {
-        lastFailureDetail = reason.take(80)
+    private fun failoverToNextModel(reason: String, retryDelayMs: Long = FAST_RETRY_DELAY_MS) {
+        lastFailureDetail = reason.replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]").take(96)
         candidateIndex++
         setupProfile = SetupSchemaProfile.FULL_WITH_TOOLS_AND_TRANSCRIPTION
         if (candidateIndex >= candidateModels.size) {
-            emitTelemetry("REST (${reason.take(22)})", force = true)
-            onFallbackToRestRequested(reason)
+            emitTelemetry("Disconnected", force = true)
+            onFallbackToRestRequested(lastFailureDetail)
         } else {
-            emitTelemetry("Switching model…", force = true)
-            scheduleFastReconnect(FAST_RETRY_DELAY_MS)
+            emitTelemetry("Reconnecting…", force = true)
+            scheduleFastReconnect(retryDelayMs)
         }
     }
 

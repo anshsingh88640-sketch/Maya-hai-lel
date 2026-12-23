@@ -34,19 +34,19 @@ class CreatorWorkspaceEngine(
         languageStyle: String = "Natural Hinglish"
     ): CreatorOutput {
         val cleanTopic = topic.trim().ifBlank { "AI Tools for Students" }
-        if (apiRouter.hasAnyConfiguredProvider()) {
-            val prompt = buildPrompt(cleanTopic, deliverable, languageStyle)
-            val result = apiRouter.route(
-                RouterRequest(
-                    systemInstruction = "You are Maya's Creator Studio assistant. Deliver crisp, retention-focused, practical creator assets in $languageStyle. Do not fabricate private analytics or view guarantees.",
-                    prompt = prompt,
-                    taskProfile = AiTaskProfile.CODING_REASONING_STRUCTURED,
-                    maxTokens = 900,
-                    temperature = 0.72
-                )
+        val prompt = buildPrompt(cleanTopic, deliverable, languageStyle)
+        val result = apiRouter.route(
+            RouterRequest(
+                systemInstruction = "You are Maya's Creator Studio assistant. Deliver crisp, retention-focused, practical creator assets in $languageStyle. Do not fabricate private analytics or view guarantees.",
+                prompt = prompt,
+                taskProfile = AiTaskProfile.CODING_REASONING_STRUCTURED,
+                maxTokens = 900,
+                temperature = 0.72
             )
-            if (result.isSuccess) {
-                val resp = result.getOrThrow()
+        )
+        if (result.isSuccess) {
+            val resp = result.getOrThrow()
+            if (resp.text.isNotBlank()) {
                 return CreatorOutput(
                     title = "${deliverable.label} • $cleanTopic",
                     body = NaturalLanguageHumanizer.humanizeResponse(resp.text),

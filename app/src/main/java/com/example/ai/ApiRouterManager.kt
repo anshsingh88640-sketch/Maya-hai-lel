@@ -14,7 +14,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 enum class AiProviderKind(
@@ -146,6 +150,10 @@ class ApiRouterManager(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val slotCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val recentDiagnostics = CopyOnWriteArrayList<String>()
+
+    fun getPrimaryGeminiKey(): String =
+        prefsRepo.getGeminiKeyPool().firstOrNull().orEmpty()
 
     fun getProviderSummary(): List<ProviderSlotStatus> = listOf(
         ProviderSlotStatus(
@@ -173,11 +181,35 @@ class ApiRouterManager(
     fun hasAnyConfiguredProvider(): Boolean =
         getProviderSummary().any { it.configuredKeyCount > 0 }
 
+    fun getDiagnosticHistory(): List<String> = recentDiagnostics.toList()
+
+    fun getLastDiagnosticSummary(): String =
+        recentDiagnostics.lastOrNull() ?: "No recent provider errors."
+
+    private fun recordDiagnostic(entry: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val line = "[$ts] ${redactPotentialSecrets(entry)}"
+        recentDiagnostics.add(line)
+        while (recentDiagnostics.size > 12) {
+            recentDiagnostics.removeAt(0)
+        }
+        Log.w(TAG, line)
+    }
+
+    private fun redactPotentialSecrets(raw: String): String = raw
+        .replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]")
+        .replace(Regex("Bearer\\s+[A-Za-z0-9_\\-.]+"), "Bearer [REDACTED]")
+        .replace(Regex("AIza[0-9A-Za-z_\\-]{10,}"), "[REDACTED]")
+        .replace(Regex("(sk-|gsk_|hf_|ghp_)[0-9A-Za-z_\\-]{8,}"), "[REDACTED]")
+        .take(240)
+
     suspend fun route(request: RouterRequest): Result<RouterResponse> = withContext(Dispatchers.IO) {
         val providerOrder = when (request.taskProfile) {
             AiTaskProfile.CHAT_OR_VOICE_TEXT -> listOf(
                 AiProviderKind.GOOGLE_GEMINI,
-                AiProviderKind.GROQ
+                AiProviderKind.GROQ,
+                AiProviderKind.OPENROUTER,
+                AiProviderKind.HUGGING_FACE
             )
             AiTaskProfile.CODING_REASONING_STRUCTURED -> listOf(
                 AiProviderKind.OPENROUTER,
@@ -191,15 +223,21 @@ class ApiRouterManager(
         var lastError: Throwable? = null
         val now = System.currentTimeMillis()
         var attemptedAnySlot = false
+        val failureNotes = mutableListOf<String>()
+        val cooldownCandidates = mutableListOf<Triple<AiProviderKind, Int, String>>()
 
         for (provider in providerOrder) {
             val keys = keyPoolFor(provider)
-            if (keys.isEmpty()) continue
+            if (keys.isEmpty()) {
+                failureNotes.add("${provider.displayName}:no-key")
+                continue
+            }
 
             for ((index, apiKey) in keys.withIndex()) {
                 val slotId = "${provider.name}_$index"
                 val cooldownUntil = slotCooldownUntilMs[slotId] ?: 0L
                 if (cooldownUntil > now) {
+                    cooldownCandidates.add(Triple(provider, index, apiKey))
                     continue
                 }
                 attemptedAnySlot = true
@@ -230,20 +268,48 @@ class ApiRouterManager(
                         500, 502, 503, 504 -> slotCooldownUntilMs[slotId] = System.currentTimeMillis() + TRANSIENT_COOLDOWN_MS
                         401, 403 -> slotCooldownUntilMs[slotId] = System.currentTimeMillis() + (10 * 60_000L)
                     }
-                    Log.w(TAG, "Slot $slotId failed with HTTP ${err.httpCode}; trying next fallback.")
+                    val note = "${provider.displayName}#${index + 1}:HTTP_${err.httpCode}"
+                    failureNotes.add(note)
+                    recordDiagnostic("Slot $note failed; trying next fallback.")
                 } else {
-                    Log.w(TAG, "Slot $slotId failed (${err?.javaClass?.simpleName}); trying next fallback.")
+                    val reason = err?.javaClass?.simpleName ?: "UnknownError"
+                    val note = "${provider.displayName}#${index + 1}:$reason"
+                    failureNotes.add(note)
+                    recordDiagnostic("Slot $note failed (${err?.message.orEmpty().take(80)}); trying next fallback.")
                 }
             }
         }
 
+        // If every configured slot was cooling down, still try the slot with the earliest expiry once
+        if (!attemptedAnySlot && cooldownCandidates.isNotEmpty()) {
+            val (provider, index, apiKey) = cooldownCandidates.minBy { (p, i, _) ->
+                slotCooldownUntilMs["${p.name}_$i"] ?: 0L
+            }
+            attemptedAnySlot = true
+            val attempt = executeWithRetry(provider, apiKey, index, request)
+            if (attempt.isSuccess) {
+                val response = attempt.getOrThrow()
+                return@withContext Result.success(
+                    response.copy(usedFallbackProvider = provider != primaryProvider)
+                )
+            }
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            val codeTag = if (err is RouterHttpException) "HTTP_${err.httpCode}" else (err?.javaClass?.simpleName ?: "ERR")
+            failureNotes.add("${provider.displayName}#${index + 1}:$codeTag")
+            recordDiagnostic("Cooldown-override ${provider.displayName}#${index + 1} failed ($codeTag).")
+        }
+
+        val summary = failureNotes.joinToString(", ").ifBlank { "no provider keys loaded" }
         if (!attemptedAnySlot) {
+            recordDiagnostic("All provider pools empty ($summary).")
             return@withContext Result.failure(
-                IllegalStateException("No available AI provider is currently configured for this build.")
+                IllegalStateException("All provider pools unavailable ($summary).")
             )
         }
+        recordDiagnostic("All attempted AI slots failed ($summary).")
         Result.failure(
-            lastError ?: IllegalStateException("All configured AI provider slots were unavailable.")
+            lastError ?: IllegalStateException("All AI provider attempts failed ($summary).")
         )
     }
 

@@ -280,6 +280,7 @@ fun MayaMainScreen(
                 wsStatus = snapshot.wsConnectionStatus,
                 micBytesSent = snapshot.micBytesSent,
                 audioChunksReceived = snapshot.audioChunksReceived,
+                micCaptureStatus = snapshot.micCaptureStatus,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 600.dp)
@@ -796,12 +797,14 @@ private fun LiveDebugTelemetryPill(
     wsStatus: String,
     micBytesSent: Long,
     audioChunksReceived: Long,
+    micCaptureStatus: String = "Idle",
     modifier: Modifier = Modifier
 ) {
     val wsDotColor by animateColorAsState(
         targetValue = when {
             wsStatus.equals("Connected", ignoreCase = true) -> StatusGreen
-            wsStatus.contains("Connect", ignoreCase = true) ||
+            wsStatus.contains("Reconnect", ignoreCase = true) ||
+                wsStatus.contains("Connect", ignoreCase = true) ||
                 wsStatus.contains("Sleep", ignoreCase = true) ||
                 wsStatus.contains("Retry", ignoreCase = true) ||
                 wsStatus.contains("Switch", ignoreCase = true) -> StatusAmber
@@ -810,10 +813,12 @@ private fun LiveDebugTelemetryPill(
         },
         label = "wsTelemetryColor"
     )
-    val micFormatted = remember(micBytesSent) {
+    val micFormatted = remember(micBytesSent, micCaptureStatus) {
         when {
             micBytesSent >= 1_048_576L -> String.format(java.util.Locale.US, "%.1f MB", micBytesSent / 1_048_576.0)
             micBytesSent >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", micBytesSent / 1024.0)
+            micBytesSent == 0L && micCaptureStatus.isNotBlank() && micCaptureStatus !in setOf("Idle", "Stopped", "Capturing") ->
+                "0 B ($micCaptureStatus)"
             else -> "$micBytesSent B"
         }
     }
