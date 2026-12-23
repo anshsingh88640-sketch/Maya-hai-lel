@@ -12,6 +12,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: build-apk
@@ -60,9 +63,24 @@ jobs:
         run: |
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload app-debug.apk artifact
-        uses: actions/upload-artifact@v4
+      - name: Prepare Release APK name
+        if: github.event_name != 'pull_request'
+        id: meta
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TAG="apk-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          cp app/build/outputs/apk/debug/app-debug.apk "Maya-debug-${TAG}.apk"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=Maya-debug-${TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Publish APK to GitHub Releases
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Maya APK ${{ steps.meta.outputs.tag }}
+          files: ${{ steps.meta.outputs.apk_path }}
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
