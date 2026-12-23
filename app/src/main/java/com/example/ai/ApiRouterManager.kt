@@ -62,6 +62,14 @@ data class ProviderSlotStatus(
     val supportsLiveNativeAudio: Boolean
 )
 
+data class ApiRouterDiagnostics(
+    val activeProvider: String,
+    val activeModel: String,
+    val lastFailedProvider: String,
+    val lastFailedHttpOrErrorCode: String,
+    val lastDiagnosticLine: String
+)
+
 /**
  * Internal Smart Multi-Provider API Router (`ApiRouterManager`).
  *
@@ -90,7 +98,7 @@ class ApiRouterManager(
 
         private const val RATE_LIMIT_COOLDOWN_MS = 45_000L
         private const val TRANSIENT_COOLDOWN_MS = 10_000L
-        private const val MAX_BACKOFF_RETRIES_PER_SLOT = 1
+        private const val MAX_BACKOFF_RETRIES_PER_SLOT = 2
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -152,8 +160,41 @@ class ApiRouterManager(
     private val slotCooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val recentDiagnostics = CopyOnWriteArrayList<String>()
 
+    @Volatile
+    private var lastActiveProviderName: String = "None"
+
+    @Volatile
+    private var lastActiveModelId: String = "None"
+
+    @Volatile
+    private var lastFailedProviderLabel: String = "None"
+
+    @Volatile
+    private var lastFailedErrorCode: String = "None"
+
     fun getPrimaryGeminiKey(): String =
         prefsRepo.getGeminiKeyPool().firstOrNull().orEmpty()
+
+    fun getGeminiKeyPool(): List<String> = prefsRepo.getGeminiKeyPool()
+
+    fun recordExternalActiveProvider(providerLabel: String, modelId: String) {
+        lastActiveProviderName = providerLabel
+        lastActiveModelId = modelId
+    }
+
+    fun recordExternalFailure(providerLabel: String, codeOrReason: String) {
+        lastFailedProviderLabel = redactPotentialSecrets(providerLabel)
+        lastFailedErrorCode = redactPotentialSecrets(codeOrReason)
+        recordDiagnostic("External $lastFailedProviderLabel failure: $lastFailedErrorCode")
+    }
+
+    fun getRouterDiagnostics(): ApiRouterDiagnostics = ApiRouterDiagnostics(
+        activeProvider = lastActiveProviderName,
+        activeModel = lastActiveModelId,
+        lastFailedProvider = lastFailedProviderLabel,
+        lastFailedHttpOrErrorCode = lastFailedErrorCode,
+        lastDiagnosticLine = getLastDiagnosticSummary()
+    )
 
     fun getProviderSummary(): List<ProviderSlotStatus> = listOf(
         ProviderSlotStatus(
@@ -252,6 +293,9 @@ class ApiRouterManager(
                         "Routed via ${provider.displayName} fallback."
                     } else null
 
+                    lastActiveProviderName = "${provider.displayName} (slot ${index + 1})"
+                    lastActiveModelId = response.modelId
+
                     return@withContext Result.success(
                         response.copy(
                             usedFallbackProvider = isFallback,
@@ -268,12 +312,16 @@ class ApiRouterManager(
                         500, 502, 503, 504 -> slotCooldownUntilMs[slotId] = System.currentTimeMillis() + TRANSIENT_COOLDOWN_MS
                         401, 403 -> slotCooldownUntilMs[slotId] = System.currentTimeMillis() + (10 * 60_000L)
                     }
-                    val note = "${provider.displayName}#${index + 1}:HTTP_${err.httpCode}"
+                    lastFailedProviderLabel = "${provider.displayName}#${index + 1}"
+                    lastFailedErrorCode = "HTTP_${err.httpCode}"
+                    val note = "$lastFailedProviderLabel:$lastFailedErrorCode"
                     failureNotes.add(note)
                     recordDiagnostic("Slot $note failed; trying next fallback.")
                 } else {
                     val reason = err?.javaClass?.simpleName ?: "UnknownError"
-                    val note = "${provider.displayName}#${index + 1}:$reason"
+                    lastFailedProviderLabel = "${provider.displayName}#${index + 1}"
+                    lastFailedErrorCode = reason
+                    val note = "$lastFailedProviderLabel:$reason"
                     failureNotes.add(note)
                     recordDiagnostic("Slot $note failed (${err?.message.orEmpty().take(80)}); trying next fallback.")
                 }
@@ -289,6 +337,8 @@ class ApiRouterManager(
             val attempt = executeWithRetry(provider, apiKey, index, request)
             if (attempt.isSuccess) {
                 val response = attempt.getOrThrow()
+                lastActiveProviderName = "${provider.displayName} (slot ${index + 1})"
+                lastActiveModelId = response.modelId
                 return@withContext Result.success(
                     response.copy(usedFallbackProvider = provider != primaryProvider)
                 )
@@ -296,8 +346,10 @@ class ApiRouterManager(
             val err = attempt.exceptionOrNull()
             lastError = err
             val codeTag = if (err is RouterHttpException) "HTTP_${err.httpCode}" else (err?.javaClass?.simpleName ?: "ERR")
-            failureNotes.add("${provider.displayName}#${index + 1}:$codeTag")
-            recordDiagnostic("Cooldown-override ${provider.displayName}#${index + 1} failed ($codeTag).")
+            lastFailedProviderLabel = "${provider.displayName}#${index + 1}"
+            lastFailedErrorCode = codeTag
+            failureNotes.add("$lastFailedProviderLabel:$codeTag")
+            recordDiagnostic("Cooldown-override $lastFailedProviderLabel failed ($codeTag).")
         }
 
         val summary = failureNotes.joinToString(", ").ifBlank { "no provider keys loaded" }
@@ -381,7 +433,7 @@ class ApiRouterManager(
             if (!shouldBackoffRetry || attempt >= MAX_BACKOFF_RETRIES_PER_SLOT) {
                 return result
             }
-            val backoffMs = 450L * (1 shl attempt)
+            val backoffMs = (450L * (1 shl attempt)).coerceAtMost(2_000L)
             delay(backoffMs)
             attempt++
         }

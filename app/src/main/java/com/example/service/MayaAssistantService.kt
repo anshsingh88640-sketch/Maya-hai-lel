@@ -57,6 +57,8 @@ import com.example.ai.GeminiRestClient
 import com.example.ai.LowApiContextBuilder
 import com.example.ai.MayaToolRouter
 import com.example.ai.RouterRequest
+import com.example.ai.WsCloseDiagnostic
+import com.example.audio.AndroidTtsFallbackPlayer
 import com.example.audio.BiometricVerificationResult
 import com.example.audio.MayaAudioEngine
 import com.example.audio.MayaAudioState
@@ -169,6 +171,29 @@ class MayaAssistantService : Service() {
             }.getOrDefault("Disconnected")
         }
 
+        fun getLastWsCloseDiagnostic(): WsCloseDiagnostic {
+            val svc = instance ?: return WsCloseDiagnostic(
+                status = "Service Stopped",
+                closeCode = 0,
+                closeReason = "Service not running",
+                activeModel = "None",
+                lastError = "None",
+                activeKeySlot = 0
+            )
+            return runCatching {
+                svc.liveAudioClient.getWsCloseDiagnostic()
+            }.getOrDefault(
+                WsCloseDiagnostic(
+                    status = "Disconnected",
+                    closeCode = 0,
+                    closeReason = "Unavailable",
+                    activeModel = "None",
+                    lastError = "None",
+                    activeKeySlot = 0
+                )
+            )
+        }
+
         fun start(context: Context, forceManualBoot: Boolean = false) {
             val prefs = SecurePreferencesRepository(context.applicationContext)
             if (forceManualBoot) {
@@ -215,6 +240,7 @@ class MayaAssistantService : Service() {
     private lateinit var geminiRest: GeminiRestClient
     private lateinit var liveAudioClient: GeminiLiveAudioClient
     private lateinit var aoedeVoiceClient: GeminiAoedeVoiceClient
+    private lateinit var androidTtsFallback: AndroidTtsFallbackPlayer
     private lateinit var mlKitEngine: OnDeviceMlKitEngine
     private lateinit var biometricEngine: VoiceLockManager
     private lateinit var offlineWakeWordEngine: OfflineWakeWordEngine
@@ -367,6 +393,39 @@ class MayaAssistantService : Service() {
         )
         mlKitEngine = OnDeviceMlKitEngine()
 
+        // Clean Android TTS fallback used only when Live WS is disconnected and Cloud Aoede TTS is unavailable
+        androidTtsFallback = AndroidTtsFallbackPlayer(
+            context = applicationContext,
+            onSpeakingStateChanged = { isSpeaking, lipAmp, voiceLabel ->
+                if (::audioEngine.isInitialized) {
+                    audioEngine.setExternalSpeakingState(isSpeaking)
+                }
+                if (isSpeaking) lastActivityTimeMs.set(System.currentTimeMillis())
+                MayaRuntimeBus.update { current ->
+                    current.copy(
+                        isMayaSpeaking = isSpeaking,
+                        playbackAmplitude = if (isSpeaking) lipAmp else 0f,
+                        activeVoiceLabel = voiceLabel
+                    )
+                }
+            },
+            onFinished = {
+                lastActivityTimeMs.set(System.currentTimeMillis())
+                if (!isMicManuallyMuted && hasMicPermission() && ::audioEngine.isInitialized) {
+                    if (!audioEngine.isListeningActive) {
+                        audioEngine.startMicrophoneCapture()
+                    }
+                    MayaRuntimeBus.update {
+                        it.copy(
+                            isMayaSpeaking = false,
+                            isListening = true,
+                            playbackAmplitude = 0f
+                        )
+                    }
+                }
+            }
+        )
+
         // Single-engine streaming playback: ALL Aoede PCM chunks stream live into audioEngine's ONE MODE_STREAM AudioTrack!
         aoedeVoiceClient = GeminiAoedeVoiceClient(
             context = applicationContext,
@@ -405,6 +464,9 @@ class MayaAssistantService : Service() {
                     audioEngine.setRestFallbackCaptureMode(false)
                     audioEngine.setContinuousLiveStreaming(true)
                     val cleanName = modelName.removePrefix("models/")
+                    if (::apiRouterManager.isInitialized) {
+                        apiRouterManager.recordExternalActiveProvider("Google Gemini Live WS", cleanName)
+                    }
                     MayaRuntimeBus.update {
                         it.copy(
                             connectionState = EngineConnectionState.HYBRID_CLOUD_READY,
@@ -507,6 +569,13 @@ class MayaAssistantService : Service() {
             },
             onFallbackToRestRequested = { reason ->
                 Log.w(TAG, "Live WS self-healing failover / halt: $reason")
+                if (::apiRouterManager.isInitialized) {
+                    val wsDiag = liveAudioClient.getWsCloseDiagnostic()
+                    apiRouterManager.recordExternalFailure(
+                        "Google Gemini Live WS",
+                        "WS_${wsDiag.closeCode}: ${wsDiag.closeReason.ifBlank { reason }}"
+                    )
+                }
                 val isFatalKeyOrQuota = reason.contains("quota", ignoreCase = true) ||
                     reason.contains("invalid", ignoreCase = true) ||
                     reason.contains("unauthorized", ignoreCase = true)
@@ -932,10 +1001,13 @@ class MayaAssistantService : Service() {
                 }
             }
             ACTION_RELOAD_CONFIG -> {
+                currentSettings = prefsRepo.readSync()
                 refreshHybridConnectionState()
-                if (currentSettings.hasGeminiKey && isNetworkOnline()) {
+                val geminiPool = if (::apiRouterManager.isInitialized) apiRouterManager.getGeminiKeyPool() else emptyList()
+                val primaryKey = geminiPool.firstOrNull().orEmpty().ifBlank { currentSettings.geminiApiKey }
+                if (primaryKey.isNotBlank() && isNetworkOnline()) {
                     serviceScope.launch(Dispatchers.IO) {
-                        val resolved = geminiRest.discoverAndCacheModels(currentSettings.geminiApiKey, forceRefresh = true)
+                        val resolved = geminiRest.discoverAndCacheModels(primaryKey, forceRefresh = true)
                         if (resolved.fromLiveDiscovery) {
                             prefsRepo.setGeminiModelId(resolved.chatModelId)
                             refreshHybridConnectionState()
@@ -1245,6 +1317,7 @@ class MayaAssistantService : Service() {
         hideFloatingOverlay()
         if (::liveAudioClient.isInitialized) liveAudioClient.disconnect()
         if (::aoedeVoiceClient.isInitialized) aoedeVoiceClient.release()
+        if (::androidTtsFallback.isInitialized) androidTtsFallback.release()
         if (::mlKitEngine.isInitialized) mlKitEngine.close()
         if (::audioEngine.isInitialized) audioEngine.release()
         if (::visionEngine.isInitialized) visionEngine.release()
@@ -1295,6 +1368,7 @@ class MayaAssistantService : Service() {
         // ZERO STALE AUDIO QUEUE: immediately cancel previous speech coroutine & flush AudioTrack
         activeSpeakJob?.cancel()
         if (::aoedeVoiceClient.isInitialized) aoedeVoiceClient.stopSpeaking()
+        if (::androidTtsFallback.isInitialized) androidTtsFallback.stop()
         if (::audioEngine.isInitialized) audioEngine.stopPlaybackImmediately()
 
         if (updateSubtitle) {
@@ -1311,22 +1385,32 @@ class MayaAssistantService : Service() {
             updateOverlaySubtitle(text)
         }
         activeSpeakJob = serviceScope.launch(Dispatchers.IO) {
+            // 1. Primary: Stream live over internet via Gemini Live WebSocket (Aoede voice)
             if (::liveAudioClient.isInitialized && liveAudioClient.isLiveSessionReady) {
                 if (liveAudioClient.speakAnnouncementViaLive(text)) {
                     return@launch
                 }
             }
-            val ttsKey = if (::apiRouterManager.isInitialized) {
-                apiRouterManager.getPrimaryGeminiKey().ifBlank { currentSettings.geminiApiKey }
-            } else {
-                currentSettings.geminiApiKey
+            // 2. Cloud Fallback: Try Gemini Aoede Cloud TTS across all configured Gemini key slots
+            var spokenViaCloudTts = false
+            if (isNetworkOnline() && ::aoedeVoiceClient.isInitialized) {
+                val ttsKeys = if (::apiRouterManager.isInitialized) {
+                    apiRouterManager.getGeminiKeyPool()
+                } else {
+                    listOfNotNull(currentSettings.geminiApiKey.takeIf { it.isNotBlank() })
+                }
+                for (ttsKey in ttsKeys) {
+                    if (aoedeVoiceClient.speakInAoedeVoice(apiKey = ttsKey, textToSpeak = text, bhaav = bhaav)) {
+                        spokenViaCloudTts = true
+                        break
+                    }
+                }
             }
-            if (ttsKey.isNotBlank() && ::aoedeVoiceClient.isInitialized) {
-                aoedeVoiceClient.speakInAoedeVoice(
-                    apiKey = ttsKey,
-                    textToSpeak = text,
-                    bhaav = bhaav
-                )
+            // 3. Final Offline / WS-Disconnected Fallback: Android TextToSpeech so Maya always speaks
+            if (!spokenViaCloudTts && ::androidTtsFallback.isInitialized) {
+                withContext(Dispatchers.Main) {
+                    androidTtsFallback.speak(text)
+                }
             }
         }
     }
@@ -1636,17 +1720,22 @@ class MayaAssistantService : Service() {
             onFallbackUtteranceCaptured = { wavBytes, avgRms ->
                 handleFallbackVoiceUtterance(wavBytes, avgRms)
             },
-            onMicCaptureStatusChanged = { status, bytesCaptured ->
+            onMicCaptureStatusChanged = { status, _ ->
                 val showAlert = status.contains("Missing", true) ||
                     status.contains("Denied", true) ||
                     status.contains("Lost", true) ||
                     status.contains("0 B", true) ||
                     status.contains("Error", true) ||
                     status.contains("Failed", true)
+                val wsConnected = ::liveAudioClient.isInitialized && liveAudioClient.isLiveSessionReady
+                val effectiveStatus = if (status == "Capturing" && !wsConnected) {
+                    "Capturing (WS offline)"
+                } else {
+                    status
+                }
                 MayaRuntimeBus.update { current ->
                     current.copy(
-                        micCaptureStatus = status,
-                        micBytesSent = if (current.micBytesSent == 0L) bytesCaptured else current.micBytesSent,
+                        micCaptureStatus = effectiveStatus,
                         statusBanner = if (showAlert) status else current.statusBanner
                     )
                 }
@@ -1701,16 +1790,18 @@ class MayaAssistantService : Service() {
         fastCachedWake: Boolean = false
     ) {
         currentSettings = prefsRepo.readSync()
-        val liveKey = if (::apiRouterManager.isInitialized) {
-            apiRouterManager.getPrimaryGeminiKey().ifBlank { currentSettings.geminiApiKey }
+        val keyPool = if (::apiRouterManager.isInitialized) {
+            apiRouterManager.getGeminiKeyPool().ifEmpty {
+                listOfNotNull(currentSettings.geminiApiKey.takeIf { it.isNotBlank() })
+            }
         } else {
-            currentSettings.geminiApiKey
+            listOfNotNull(currentSettings.geminiApiKey.takeIf { it.isNotBlank() })
         }
-        if (liveKey.isBlank() || !isNetworkOnline()) {
+        if (keyPool.isEmpty() || !isNetworkOnline()) {
             audioEngine.setRestFallbackCaptureMode(false)
             if (::liveAudioClient.isInitialized && !liveAudioClient.isLiveSessionReady) {
                 MayaRuntimeBus.update {
-                    it.copy(wsConnectionStatus = if (!isNetworkOnline()) "Disconnected (Offline)" else "Disconnected")
+                    it.copy(wsConnectionStatus = if (!isNetworkOnline()) "Disconnected (Offline)" else "Disconnected (No Key)")
                 }
             }
             return
@@ -1727,12 +1818,12 @@ class MayaAssistantService : Service() {
             )
             if (fastCachedWake) {
                 liveAudioClient.connectFastFromCache(
-                    apiKey = liveKey,
+                    apiKey = keyPool.first(),
                     systemInstruction = livePrompt
                 )
             } else {
-                liveAudioClient.connect(
-                    apiKey = liveKey,
+                liveAudioClient.connectWithKeyPool(
+                    apiKeys = keyPool,
                     systemInstruction = livePrompt,
                     forceRefreshModels = forceReconnect
                 )
@@ -1859,6 +1950,7 @@ class MayaAssistantService : Service() {
         activeSpeakJob?.cancel()
         activeMayaTurnStarted = false
         if (::aoedeVoiceClient.isInitialized) aoedeVoiceClient.stopSpeaking()
+        if (::androidTtsFallback.isInitialized) androidTtsFallback.stop()
         if (::audioEngine.isInitialized) audioEngine.stopPlaybackImmediately()
         lastActivityTimeMs.set(System.currentTimeMillis())
         MayaRuntimeBus.update {

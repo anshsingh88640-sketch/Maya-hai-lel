@@ -16,9 +16,21 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+data class WsCloseDiagnostic(
+    val status: String,
+    val closeCode: Int,
+    val closeReason: String,
+    val activeModel: String,
+    val lastError: String,
+    val activeKeySlot: Int
+)
 
 /**
  * True Google Multimodal Live Bidirectional Audio Streaming Client (`GeminiLiveAudioClient`):
@@ -67,6 +79,48 @@ class GeminiLiveAudioClient(
             val shift = (attempt - 1L).coerceIn(0L, 5L).toInt()
             return (INITIAL_RECONNECT_BACKOFF_MS shl shift).coerceAtMost(MAX_RECONNECT_BACKOFF_MS)
         }
+
+        fun redactSecrets(raw: String): String = raw
+            .replace(Regex("key=[A-Za-z0-9_%\\-.]+"), "key=[REDACTED]")
+            .replace(Regex("Bearer\\s+[A-Za-z0-9_\\-.]+"), "Bearer [REDACTED]")
+            .replace(Regex("AIza[0-9A-Za-z_\\-]{10,}"), "[REDACTED]")
+            .replace(Regex("(sk-|gsk_|hf_|ghp_|github_pat_)[0-9A-Za-z_\\-]{8,}"), "[REDACTED]")
+            .take(160)
+
+        /**
+         * Validates Gemini Live WebSocket scheme, host, path, and URL-encoded auth query parameter.
+         * Never logs or exposes the raw key in returned error messages.
+         */
+        fun buildValidatedWebSocketUrl(rawApiKey: String): Result<String> {
+            val cleaned = rawApiKey.replace(Regex("[\\s\\u0000-\\u001F]+"), "").trim()
+            if (cleaned.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Missing Gemini API key"))
+            }
+            val upper = cleaned.uppercase()
+            if (upper.startsWith("MY_") || upper.startsWith("YOUR_") || upper.startsWith("REPLACE_")) {
+                return Result.failure(IllegalArgumentException("Placeholder Gemini API key detected"))
+            }
+            if (cleaned.length < 16) {
+                return Result.failure(IllegalArgumentException("Gemini API key length looks invalid"))
+            }
+            val encodedKey = runCatching {
+                URLEncoder.encode(cleaned, StandardCharsets.UTF_8.name())
+            }.getOrElse {
+                return Result.failure(IllegalArgumentException("Unable to URL-encode API key"))
+            }
+            val candidateUrl = "$LIVE_WS_V1BETA?key=$encodedKey"
+            val parsed = runCatching { URI(candidateUrl) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Malformed WebSocket URI"))
+            if (!parsed.scheme.equals("wss", ignoreCase = true) ||
+                !parsed.host.equals("generativelanguage.googleapis.com", ignoreCase = true) ||
+                parsed.rawPath.isNullOrBlank() ||
+                parsed.rawQuery.isNullOrBlank() ||
+                !parsed.rawQuery.startsWith("key=")
+            ) {
+                return Result.failure(IllegalArgumentException("WebSocket URL validation failed"))
+            }
+            return Result.success(candidateUrl)
+        }
     }
 
     private enum class SetupSchemaProfile {
@@ -84,6 +138,12 @@ class GeminiLiveAudioClient(
 
     @Volatile
     private var webSocket: WebSocket? = null
+
+    @Volatile
+    private var apiKeyPool: List<String> = emptyList()
+
+    @Volatile
+    private var activeKeyPoolIndex: Int = 0
 
     @Volatile
     private var currentApiKey: String = ""
@@ -119,10 +179,19 @@ class GeminiLiveAudioClient(
     private var lastWsCloseReason: String = ""
 
     fun getLastWsStatusSummary(): String = if (lastWsCloseCode != 0) {
-        "Disconnected (WS Code $lastWsCloseCode: ${lastWsCloseReason.take(40)})"
+        "Disconnected (WS Code $lastWsCloseCode: ${redactSecrets(lastWsCloseReason).take(48)})"
     } else {
         lastWsStatus
     }
+
+    fun getWsCloseDiagnostic(): WsCloseDiagnostic = WsCloseDiagnostic(
+        status = lastWsStatus,
+        closeCode = lastWsCloseCode,
+        closeReason = redactSecrets(lastWsCloseReason).ifBlank { if (lastWsStatus == "Connected") "OK" else "None" },
+        activeModel = activeModelName.removePrefix("models/"),
+        lastError = redactSecrets(lastFailureDetail).ifBlank { "None" },
+        activeKeySlot = if (currentApiKey.isNotBlank()) activeKeyPoolIndex + 1 else 0
+    )
 
     private val activeSocketSessionId = AtomicLong(0L)
     private val isSetupComplete = AtomicBoolean(false)
@@ -160,11 +229,41 @@ class GeminiLiveAudioClient(
      * `GET /v1beta/models` so we ALWAYS try the exact live `bidiGenerateContent` models active
      * on the user's API key first, then fall back cleanly.
      */
-    fun connect(apiKey: String, systemInstruction: String, forceRefreshModels: Boolean = false) {
-        val cleanedKey = apiKey.replace(Regex("\\s+"), "").trim()
-        if (cleanedKey.isEmpty()) {
-            disconnect("No API Key")
+    fun connectWithKeyPool(
+        apiKeys: List<String>,
+        systemInstruction: String,
+        forceRefreshModels: Boolean = false
+    ) {
+        val cleanedList = apiKeys
+            .map { it.replace(Regex("[\\s\\u0000-\\u001F]+"), "").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanedList.isEmpty()) {
+            lastWsCloseCode = -1
+            lastWsCloseReason = "No Gemini API key configured"
+            lastFailureDetail = "No Gemini API key configured"
+            disconnect("Disconnected (No Key)")
             return
+        }
+        apiKeyPool = cleanedList
+        activeKeyPoolIndex = 0
+        connect(cleanedList[0], systemInstruction, forceRefreshModels)
+    }
+
+    fun connect(apiKey: String, systemInstruction: String, forceRefreshModels: Boolean = false) {
+        val cleanedKey = apiKey.replace(Regex("[\\s\\u0000-\\u001F]+"), "").trim()
+        val urlCheck = buildValidatedWebSocketUrl(cleanedKey)
+        if (urlCheck.isFailure) {
+            val msg = urlCheck.exceptionOrNull()?.message ?: "Invalid API Key / WS URL"
+            lastWsCloseCode = -1
+            lastWsCloseReason = msg
+            lastFailureDetail = msg
+            disconnect("Disconnected ($msg)")
+            return
+        }
+        if (apiKeyPool.isEmpty() || !apiKeyPool.contains(cleanedKey)) {
+            apiKeyPool = listOf(cleanedKey)
+            activeKeyPoolIndex = 0
         }
 
         currentApiKey = cleanedKey
@@ -191,19 +290,24 @@ class GeminiLiveAudioClient(
             val resolved = modelResolver.resolveBestModelsBlocking(cleanedKey, forceRefresh = forceRefreshModels)
             if (isManuallyClosed.get()) return@launch
 
-            // Guardrail: 0 retries when model discovery fails with invalid key (401/403) or quota limit (429)
+            // Guardrail: on invalid key (401/403) or quota limit (429), rotate to next Gemini key slot if available
             if (!resolved.fromLiveDiscovery &&
                 (resolved.httpCode == 401 || resolved.httpCode == 403 || resolved.httpCode == 429)
             ) {
                 val errMsg = resolved.errorMessage
                     ?: if (resolved.httpCode == 429) {
-                        "Gemini quota limit hit — please update the API key when ready."
+                        "Gemini quota limit hit (HTTP 429)."
                     } else {
-                        "Invalid or unauthorized Gemini API key — please check Settings."
+                        "Invalid or unauthorized Gemini API key (HTTP ${resolved.httpCode})."
                     }
+                lastWsCloseCode = resolved.httpCode
+                lastWsCloseReason = redactSecrets(errMsg)
+                lastFailureDetail = redactSecrets(errMsg)
+                if (tryRotateToNextGeminiKey("Discovery HTTP ${resolved.httpCode}")) {
+                    return@launch
+                }
                 isConnecting.set(false)
                 isSetupComplete.set(false)
-                lastFailureDetail = errMsg
                 synchronized(pendingLock) {
                     pendingAudioChunks.clear()
                     pendingTextTurns.clear()
@@ -279,8 +383,8 @@ class GeminiLiveAudioClient(
         }
         val sent = runCatching { ws.send(payload.toString()) }.getOrDefault(false)
         if (sent) {
-            totalMicBytesSent.addAndGet(pcm16kBytes.size.toLong())
-            emitTelemetry(lastWsStatus, force = false)
+            val prev = totalMicBytesSent.getAndAdd(pcm16kBytes.size.toLong())
+            emitTelemetry(lastWsStatus, force = (prev == 0L))
         }
         return sent
     }
@@ -395,7 +499,17 @@ class GeminiLiveAudioClient(
         }
         emitTelemetry(stateLabel, force = true)
 
-        val url = "$LIVE_WS_V1BETA?key=$currentApiKey"
+        val urlResult = buildValidatedWebSocketUrl(currentApiKey)
+        val url = urlResult.getOrElse { err ->
+            val safeMsg = redactSecrets(err.message ?: "Invalid WS URL")
+            lastWsCloseCode = -1
+            lastWsCloseReason = safeMsg
+            lastFailureDetail = safeMsg
+            isConnecting.set(false)
+            emitTelemetry("Disconnected (URL Error)", force = true)
+            onFallbackToRestRequested(safeMsg)
+            return
+        }
         val req = Request.Builder().url(url).build()
 
         Log.i(TAG, "Connecting Gemini Live v1beta [session=$mySessionId] -> $modelToTry (profile=$setupProfile)")
@@ -476,23 +590,26 @@ class GeminiLiveAudioClient(
         isConnecting.set(false)
         webSocket = null
         lastWsCloseCode = code
-        lastWsCloseReason = reason
-        val safeReason = reason.replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]")
+        lastWsCloseReason = redactSecrets(reason)
+        val safeReason = redactSecrets(reason)
         lastFailureDetail = "Code $code: ${safeReason.ifBlank { "closed" }}".take(96)
         onConnectedModelChanged(activeModelName, false)
 
         if (isManuallyClosed.get()) return
 
-        // Strict Stage 1 Guardrail: 0 automatic retries on 429 quota or 401/403 auth failures
+        // On 429 quota or 401/403 auth failures, rotate to next Gemini key slot if configured
         val classified = GeminiApiGuardrails.classifyLiveSocketFailure(code, reason)
         if (classified?.isFatalAuthOrQuota == true) {
-            lastFailureDetail = classified.userMessage
+            lastFailureDetail = redactSecrets(classified.userMessage)
+            if (tryRotateToNextGeminiKey("WS $code")) {
+                return
+            }
             synchronized(pendingLock) {
                 pendingAudioChunks.clear()
                 pendingTextTurns.clear()
             }
             val label = if (classified.errorType == GeminiApiErrorType.QUOTA_LIMIT) "Quota Limit" else "Invalid Key"
-            Log.w(TAG, "Live WS halted (0 retries): ${classified.userMessage}")
+            Log.w(TAG, "Live WS halted (all key slots exhausted): ${classified.userMessage}")
             emitTelemetry(label, force = true)
             onFallbackToRestRequested(classified.userMessage)
             return
@@ -564,8 +681,25 @@ class GeminiLiveAudioClient(
         }
     }
 
+    private fun tryRotateToNextGeminiKey(trigger: String): Boolean {
+        val nextIdx = activeKeyPoolIndex + 1
+        if (nextIdx >= apiKeyPool.size) return false
+        activeKeyPoolIndex = nextIdx
+        val nextKey = apiKeyPool[nextIdx]
+        val urlCheck = buildValidatedWebSocketUrl(nextKey)
+        if (urlCheck.isFailure) return tryRotateToNextGeminiKey(trigger)
+        currentApiKey = nextKey
+        candidateIndex = 0
+        setupProfile = SetupSchemaProfile.FULL_WITH_TOOLS_AND_TRANSCRIPTION
+        discoveredForKeyFingerprint = ""
+        Log.i(TAG, "Rotating Gemini Live WS to key slot #${nextIdx + 1} after $trigger")
+        emitTelemetry("Switching key slot #${nextIdx + 1}…", force = true)
+        scheduleFastReconnect(FAST_RETRY_DELAY_MS)
+        return true
+    }
+
     private fun failoverToNextModel(reason: String, retryDelayMs: Long = FAST_RETRY_DELAY_MS) {
-        lastFailureDetail = reason.replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]").take(96)
+        lastFailureDetail = redactSecrets(reason).take(96)
         candidateIndex++
         setupProfile = SetupSchemaProfile.FULL_WITH_TOOLS_AND_TRANSCRIPTION
         if (candidateIndex >= candidateModels.size) {

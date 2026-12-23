@@ -717,8 +717,13 @@ private fun HealthTabContent(
             Text("Accessibility: ${if (snapshot.accessibilityActive) "Active" else "Off"}", style = MaterialTheme.typography.bodySmall, color = if (snapshot.accessibilityActive) StatusGreen else StatusAmber)
             Text("Notifications: ${if (snapshot.notificationListenerActive) "Active" else "Off"}", style = MaterialTheme.typography.bodySmall, color = if (snapshot.notificationListenerActive) StatusGreen else StatusAmber)
             Text("Device Admin: ${if (snapshot.deviceAdminActive) "Active" else "Off"}", style = MaterialTheme.typography.bodySmall, color = if (snapshot.deviceAdminActive) StatusGreen else colors.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("WS Status: ${snapshot.wsStatus} (Code: ${snapshot.wsCloseCode})", style = MaterialTheme.typography.bodySmall, color = if (snapshot.wsStatus.equals("Connected", true)) StatusGreen else StatusAmber)
+            Text("WS Reason: ${snapshot.wsCloseReason}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            Text("Active Provider: ${snapshot.activeProvider}", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            Text("Last Failed Code: ${snapshot.lastFailedHttpCode}", style = MaterialTheme.typography.labelSmall, color = if (snapshot.lastFailedHttpCode == "None") StatusGreen else StatusAmber)
             Spacer(modifier = Modifier.height(4.dp))
-            Text(snapshot.providerSummary, style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            Text(snapshot.providerSummary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
         HubCard {
             Text("Recent Crash Log", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)

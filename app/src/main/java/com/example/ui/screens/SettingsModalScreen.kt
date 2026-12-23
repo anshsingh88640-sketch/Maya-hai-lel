@@ -30,6 +30,9 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -39,7 +42,10 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -66,6 +72,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MayaSettingsData
@@ -81,7 +88,8 @@ import java.util.Locale
 
 /**
  * Clean, minimal, professional Settings screen.
- * Intentionally omits all manual API key input forms, provider slot lists, GitHub, Code Editor, and Termux UI.
+ * Contains encrypted API Key Slots (collapsed & masked by default) strictly inside Settings,
+ * and omits all GitHub, Code Editor, repo browser, and Termux UI buttons.
  */
 @Composable
 fun SettingsModalScreen(
@@ -103,6 +111,13 @@ fun SettingsModalScreen(
     onSaveAutoUnlockPin: (String) -> Unit,
     onClearAutoUnlockPin: () -> Unit,
     onSaveEmergencyContact: (String) -> Unit,
+    onSaveApiKeySlots: (
+        geminiSlots: List<String>,
+        groqSlots: List<String>,
+        openRouterSlots: List<String>,
+        huggingFaceKey: String,
+        optionalInternalToken: String?
+    ) -> Unit = { _, _, _, _, _ -> },
     onRequestDeviceAdmin: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
@@ -466,6 +481,12 @@ fun SettingsModalScreen(
                 }
             }
 
+            // 5b. Encrypted Multi-Provider API Key Slots (Settings Only, Collapsed & Masked by Default)
+            ApiKeySlotsSettingsCard(
+                settings = settings,
+                onSaveApiKeySlots = onSaveApiKeySlots
+            )
+
             // 6. Gaming Mode / Total Shutdown (Settings Only)
             SettingsCard(
                 title = "Total Shutdown / Gaming Mode",
@@ -583,3 +604,231 @@ private fun PermissionStatusButton(
         Text(text = label, color = if (active) StatusGreen else MaterialTheme.colorScheme.onSurface)
     }
 }
+
+@Composable
+private fun ApiKeySlotsSettingsCard(
+    settings: MayaSettingsData,
+    onSaveApiKeySlots: (
+        geminiSlots: List<String>,
+        groqSlots: List<String>,
+        openRouterSlots: List<String>,
+        huggingFaceKey: String,
+        optionalInternalToken: String?
+    ) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    var showOptionalInternalToken by remember { mutableStateOf(false) }
+
+    var geminiDrafts by remember(settings.geminiKeySlots) {
+        mutableStateOf(List(MayaSettingsData.GEMINI_SLOT_COUNT) { idx -> settings.geminiKeySlots.getOrNull(idx).orEmpty() })
+    }
+    var groqDrafts by remember(settings.groqKeySlots) {
+        mutableStateOf(List(MayaSettingsData.GROQ_SLOT_COUNT) { idx -> settings.groqKeySlots.getOrNull(idx).orEmpty() })
+    }
+    var openRouterDrafts by remember(settings.openRouterKeySlots) {
+        mutableStateOf(List(MayaSettingsData.OPENROUTER_SLOT_COUNT) { idx -> settings.openRouterKeySlots.getOrNull(idx).orEmpty() })
+    }
+    var hfDraft by remember(settings.huggingFaceKey) { mutableStateOf(settings.huggingFaceKey) }
+    var internalTokenDraft by remember(settings.githubPat) { mutableStateOf(settings.githubPat) }
+
+    val gemConfigured = settings.geminiKeySlots.count { it.isNotBlank() }
+    val groqConfigured = settings.groqKeySlots.count { it.isNotBlank() }
+    val orConfigured = settings.openRouterKeySlots.count { it.isNotBlank() }
+    val hfConfigured = if (settings.huggingFaceKey.isNotBlank()) 1 else 0
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .testTag("api_key_slots_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 4.dp)
+                    .testTag("api_key_slots_expand_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "API Key Slots (Config Only)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            text = "Gemini $gemConfigured/5 • Groq $groqConfigured/2 • OpenRouter $orConfigured/2 • HF $hfConfigured/1",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse API key slots" else "Expand API key slots",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Stored encrypted on-device. Routing order: Gemini → Groq → OpenRouter → Hugging Face with automatic retry on 429/timeout. Full keys never appear in logs or diagnostics.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = "Google Gemini (5 Slots • Primary Live + Chat)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    geminiDrafts.forEachIndexed { idx, value ->
+                        MaskedKeySlotField(
+                            label = if (idx == 0) "Gemini Key 1 (Primary)" else "Gemini Key ${idx + 1}",
+                            value = value,
+                            onValueChange = { next ->
+                                geminiDrafts = geminiDrafts.toMutableList().also { it[idx] = next }
+                            },
+                            testTag = "gemini_key_slot_${idx + 1}"
+                        )
+                    }
+
+                    Text(
+                        text = "Groq Fallback (2 Slots)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    groqDrafts.forEachIndexed { idx, value ->
+                        MaskedKeySlotField(
+                            label = "Groq Key ${idx + 1}",
+                            value = value,
+                            onValueChange = { next ->
+                                groqDrafts = groqDrafts.toMutableList().also { it[idx] = next }
+                            },
+                            testTag = "groq_key_slot_${idx + 1}"
+                        )
+                    }
+
+                    Text(
+                        text = "OpenRouter Fallback (2 Slots)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    openRouterDrafts.forEachIndexed { idx, value ->
+                        MaskedKeySlotField(
+                            label = "OpenRouter Key ${idx + 1}",
+                            value = value,
+                            onValueChange = { next ->
+                                openRouterDrafts = openRouterDrafts.toMutableList().also { it[idx] = next }
+                            },
+                            testTag = "openrouter_key_slot_${idx + 1}"
+                        )
+                    }
+
+                    Text(
+                        text = "Hugging Face Fallback (1 Slot)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    MaskedKeySlotField(
+                        label = "Hugging Face Key",
+                        value = hfDraft,
+                        onValueChange = { hfDraft = it },
+                        testTag = "hf_key_slot_1"
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SettingsToggleRow(
+                        title = "Show Optional Internal Token Field",
+                        subtitle = if (settings.hasGitHubToken) "Internal token configured (hidden & masked)" else "Hidden by default (internal config only)",
+                        checked = showOptionalInternalToken,
+                        onCheckedChange = { showOptionalInternalToken = it },
+                        testTag = "toggle_optional_internal_token"
+                    )
+
+                    AnimatedVisibility(visible = showOptionalInternalToken) {
+                        MaskedKeySlotField(
+                            label = "Optional Internal Token (Masked)",
+                            value = internalTokenDraft,
+                            onValueChange = { internalTokenDraft = it },
+                            testTag = "internal_optional_token_slot"
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            onSaveApiKeySlots(
+                                geminiDrafts,
+                                groqDrafts,
+                                openRouterDrafts,
+                                hfDraft,
+                                if (showOptionalInternalToken) internalTokenDraft else null
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_api_key_slots_button")
+                    ) {
+                        Text("Save API Key Slots", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaskedKeySlotField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    testTag: String
+) {
+    var revealed by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(
+                onClick = { revealed = !revealed },
+                modifier = Modifier.testTag("${testTag}_visibility_toggle")
+            ) {
+                Icon(
+                    imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealed) "Hide $label" else "Show $label",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    )
+}
+

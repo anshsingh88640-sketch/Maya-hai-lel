@@ -117,4 +117,56 @@ class MayaCoreUpgradeUnitTest {
         assertEquals(16_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(5L))
         assertEquals(30_000L, GeminiLiveAudioClient.computeReconnectBackoffMs(20L))
     }
+
+    @Test
+    fun liveSocketUrlValidation_acceptsValidKeyAndRejectsInvalidOnes() {
+        assertTrue(GeminiLiveAudioClient.buildValidatedWebSocketUrl("").isFailure)
+        assertTrue(GeminiLiveAudioClient.buildValidatedWebSocketUrl("short").isFailure)
+        assertTrue(GeminiLiveAudioClient.buildValidatedWebSocketUrl("YOUR_TEST_PLACEHOLDER_VALUE").isFailure)
+
+        val fakeValidFormat = "FAKE" + "0123456789ABCDEFGH"
+        val built = GeminiLiveAudioClient.buildValidatedWebSocketUrl(fakeValidFormat)
+        assertTrue(built.isSuccess)
+        val url = built.getOrThrow()
+        assertTrue(url.startsWith("wss://generativelanguage.googleapis.com/ws/"))
+        assertTrue(url.contains("?key=$fakeValidFormat"))
+    }
+
+    @Test
+    fun liveSocketAndDiagnostics_redactSecretsAndIncludeRequiredWsFields() {
+        val sampleQueryLeak = "Connect failed for wss://host/path?key=TEST_SECRET_VALUE_123456"
+        val redactedWs = GeminiLiveAudioClient.redactSecrets(sampleQueryLeak)
+        assertFalse(redactedWs.contains("TEST_SECRET_VALUE_123456"))
+        assertTrue(redactedWs.contains("key=[REDACTED]"))
+
+        val snapshot = com.example.engines.DeviceHealthSnapshot(
+            batteryPercent = 82,
+            batteryTempC = 34.5f,
+            thermalStatusLabel = "Normal",
+            networkLabel = "Wi-Fi Connected",
+            ramUsedMb = 3200,
+            ramTotalMb = 8192,
+            freeStorageGb = 50.0,
+            totalStorageGb = 128.0,
+            accessibilityActive = true,
+            notificationListenerActive = false,
+            deviceAdminActive = false,
+            assistantServiceRunning = true,
+            wsStatus = "Disconnected",
+            wsCloseCode = 1008,
+            wsCloseReason = "Auth failed key=LEAK_CHECK_987654",
+            activeProvider = "Groq (llama-3.3-70b)",
+            lastFailedProvider = "Google Gemini",
+            lastFailedHttpCode = "Google Gemini:429",
+            providerSummary = "Chain: Gemini -> Groq | Last Failed: 429",
+            lastCrashSummary = "No crashes recorded."
+        )
+        val report = com.example.engines.DiagnosticsRecoveryManager.formatShareableReport(snapshot)
+        assertTrue(report.contains("WS Status: Disconnected"))
+        assertTrue(report.contains("WS Close Code: 1008"))
+        assertTrue(report.contains("WS Close Reason: Auth failed key=[REDACTED]"))
+        assertTrue(report.contains("Active Provider: Groq (llama-3.3-70b)"))
+        assertTrue(report.contains("Last Failed HTTP/Error Code: Google Gemini:429"))
+        assertFalse(report.contains("LEAK_CHECK_987654"))
+    }
 }

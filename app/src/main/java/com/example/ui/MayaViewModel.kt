@@ -853,6 +853,36 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.setDarkThemeEnabled(enabled)
     }
 
+    fun saveApiKeySlots(
+        geminiSlots: List<String>,
+        groqSlots: List<String>,
+        openRouterSlots: List<String>,
+        huggingFaceKey: String,
+        optionalInternalToken: String?
+    ) {
+        prefsRepo.saveApiKeySlots(
+            geminiSlots = geminiSlots,
+            groqSlots = groqSlots,
+            openRouterSlots = openRouterSlots,
+            huggingFaceKey = huggingFaceKey,
+            optionalInternalToken = optionalInternalToken
+        )
+        val gemCount = prefsRepo.getGeminiKeyPool().size
+        val groqCount = prefsRepo.getGroqKeyPool().size
+        val orCount = prefsRepo.getOpenRouterKeyPool().size
+        val hfCount = prefsRepo.getHuggingFaceKeyPool().size
+        val summary = "API Key Slots saved (encrypted) • Gemini $gemCount/5 • Groq $groqCount/2 • OpenRouter $orCount/2 • HF $hfCount/1"
+        _uiState.update {
+            it.copy(
+                isKeyVerified = apiRouterManager.hasAnyConfiguredProvider(),
+                settingsFeedback = summary
+            )
+        }
+        MayaRuntimeBus.update { it.copy(lastConnectionError = null) }
+        Toast.makeText(appContext, "API key slots saved securely.", Toast.LENGTH_SHORT).show()
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_RELOAD_CONFIG)
+    }
+
     fun saveEmergencyContact(contact: String) {
         viewModelScope.launch {
             prefsRepo.setEmergencyContact(contact)

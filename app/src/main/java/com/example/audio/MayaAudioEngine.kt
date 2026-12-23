@@ -100,7 +100,9 @@ class MayaAudioEngine(
 
     private val audioStateRef = AtomicReference(MayaAudioState.IDLE)
     private val isRecording = AtomicBoolean(false)
+    private val hasAudioFocus = AtomicBoolean(false)
     private val isSpeakingAudioTrack = AtomicBoolean(false)
+    private val isExternalTtsSpeaking = AtomicBoolean(false)
     private val lastSpeakerEndTimeMs = AtomicLong(0L)
     private val fallbackCaptureEnabled = AtomicBoolean(false)
     private val continuousLiveStreamEnabled = AtomicBoolean(true)
@@ -124,15 +126,28 @@ class MayaAudioEngine(
         get() = isRecording.get()
 
     val isMayaActivelySpeaking: Boolean
-        get() = isSpeakingAudioTrack.get()
+        get() = isSpeakingAudioTrack.get() || isExternalTtsSpeaking.get()
 
     /**
      * Echo / Anti-Self-Trigger Gate:
-     * True while AudioTrack is actively speaking OR during the short 260ms cooldown tail.
+     * True while AudioTrack or fallback TTS is actively speaking OR during the short 260ms cooldown tail.
      */
     val isMicGatedByAntiSelfTrigger: Boolean
-        get() = isSpeakingAudioTrack.get() ||
+        get() = isSpeakingAudioTrack.get() || isExternalTtsSpeaking.get() ||
             (System.currentTimeMillis() - lastSpeakerEndTimeMs.get()) < ANTI_SELF_TRIGGER_TAIL_MS
+
+    fun setExternalSpeakingState(isSpeaking: Boolean) {
+        isExternalTtsSpeaking.set(isSpeaking)
+        if (isSpeaking) {
+            lastSpeakerEndTimeMs.set(System.currentTimeMillis())
+            updateState(MayaAudioState.SPEAKING)
+        } else {
+            lastSpeakerEndTimeMs.set(System.currentTimeMillis())
+            if (!isSpeakingAudioTrack.get()) {
+                updateState(if (isRecording.get()) MayaAudioState.LISTENING else MayaAudioState.IDLE)
+            }
+        }
+    }
 
     init {
         startPlaybackWorker()
@@ -264,6 +279,13 @@ class MayaAudioEngine(
                             onMicCaptureStatusChanged("Mic Read Error ($read)", totalBytesCaptured.get())
                             delay(80L)
                         }
+                        continue
+                    }
+
+                    if (!hasAudioFocus.get()) {
+                        preRollQueue.clear()
+                        isStreamingSpeechBurst = false
+                        delay(60L)
                         continue
                     }
 
@@ -412,7 +434,10 @@ class MayaAudioEngine(
     }
 
     private fun requestMicAudioFocus(): Boolean {
-        val am = audioManager ?: return true
+        val am = audioManager ?: run {
+            hasAudioFocus.set(true)
+            return true
+        }
         return runCatching {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -422,18 +447,33 @@ class MayaAudioEngine(
                 .setAudioAttributes(attrs)
                 .setAcceptsDelayedFocusGain(false)
                 .setOnAudioFocusChangeListener { change ->
-                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                        Log.w(TAG, "Audio focus lost (code=$change)")
-                        onMicCaptureStatusChanged("Audio Focus Lost", totalBytesCaptured.get())
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            hasAudioFocus.set(true)
+                            onMicCaptureStatusChanged("Capturing", totalBytesCaptured.get())
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS,
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                            hasAudioFocus.set(false)
+                            Log.w(TAG, "Audio focus lost (code=$change) — pausing mic stream.")
+                            onMicCaptureStatusChanged("Audio Focus Lost", totalBytesCaptured.get())
+                        }
                     }
                 }
                 .build()
             audioFocusRequest = req
-            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }.getOrDefault(false)
+            val granted = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            hasAudioFocus.set(granted)
+            granted
+        }.getOrElse {
+            hasAudioFocus.set(false)
+            false
+        }
     }
 
     private fun abandonMicAudioFocus() {
+        hasAudioFocus.set(false)
         val am = audioManager ?: return
         val req = audioFocusRequest ?: return
         runCatching { am.abandonAudioFocusRequest(req) }

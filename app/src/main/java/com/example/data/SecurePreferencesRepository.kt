@@ -43,13 +43,23 @@ data class MayaSettingsData(
     val githubRepoName: String = "",
     val githubWorkflowFile: String = "build-apk.yml",
     val githubBaseBranch: String = "main",
-    val darkThemeEnabled: Boolean = true
+    val darkThemeEnabled: Boolean = true,
+    val geminiKeySlots: List<String> = List(GEMINI_SLOT_COUNT) { "" },
+    val groqKeySlots: List<String> = List(GROQ_SLOT_COUNT) { "" },
+    val openRouterKeySlots: List<String> = List(OPENROUTER_SLOT_COUNT) { "" },
+    val huggingFaceKey: String = ""
 ) {
-    val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
-    val hasOpenRouterKey: Boolean get() = openRouterApiKey.isNotBlank()
+    val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank() || geminiKeySlots.any { it.isNotBlank() }
+    val hasOpenRouterKey: Boolean get() = openRouterApiKey.isNotBlank() || openRouterKeySlots.any { it.isNotBlank() }
+    val hasGroqKey: Boolean get() = groqKeySlots.any { it.isNotBlank() }
+    val hasHuggingFaceKey: Boolean get() = huggingFaceKey.isNotBlank()
     val hasGitHubToken: Boolean get() = githubPat.isNotBlank()
 
     companion object {
+        const val GEMINI_SLOT_COUNT = 5
+        const val GROQ_SLOT_COUNT = 2
+        const val OPENROUTER_SLOT_COUNT = 2
+        const val HF_SLOT_COUNT = 1
         const val DEFAULT_GEMINI_REST_MODEL = "gemini-2.5-flash"
         const val FALLBACK_PRO_REST_MODEL = "gemini-2.5-pro"
         const val AOEDE_TTS_MODEL = "gemini-2.5-flash-preview-tts"
@@ -131,6 +141,9 @@ class SecurePreferencesRepository(context: Context) {
         private const val KEY_OPENROUTER_KEYS_ENC_CSV = "INTERNAL_OR_KEYS_ENC"
         private const val KEY_GEMINI_KEYS_ENC_CSV = "INTERNAL_GEMINI_KEYS_ENC"
         private const val KEY_HF_KEY_ENC = "INTERNAL_HF_KEY_ENC"
+        private const val KEY_GEMINI_SLOT_PREFIX = "INTERNAL_GEMINI_SLOT_"
+        private const val KEY_GROQ_SLOT_PREFIX = "INTERNAL_GROQ_SLOT_"
+        private const val KEY_OPENROUTER_SLOT_PREFIX = "INTERNAL_OPENROUTER_SLOT_"
 
         private val sharedState = MutableStateFlow<MayaSettingsData?>(null)
 
@@ -222,7 +235,11 @@ class SecurePreferencesRepository(context: Context) {
             githubRepoName = prefs.getString(KEY_GITHUB_REPO_NAME, "").orEmpty(),
             githubWorkflowFile = prefs.getString(KEY_GITHUB_WORKFLOW_FILE, "build-apk.yml")?.ifBlank { "build-apk.yml" } ?: "build-apk.yml",
             githubBaseBranch = prefs.getString(KEY_GITHUB_BASE_BRANCH, "main")?.ifBlank { "main" } ?: "main",
-            darkThemeEnabled = prefs.getBoolean(KEY_DARK_THEME_ENABLED, true)
+            darkThemeEnabled = prefs.getBoolean(KEY_DARK_THEME_ENABLED, true),
+            geminiKeySlots = readGeminiSlotsRaw(),
+            groqKeySlots = readGroqSlotsRaw(),
+            openRouterKeySlots = readOpenRouterSlotsRaw(),
+            huggingFaceKey = readHuggingFaceSlotRaw()
         )
     }
 
@@ -562,59 +579,199 @@ class SecurePreferencesRepository(context: Context) {
         refreshSharedState()
     }
 
-    // Internal encrypted/BuildConfig multi-key pool readers for ApiRouterManager (never exposed in UI/logs)
+    // Per-slot encrypted API key readers/writers (5 Gemini, 2 Groq, 2 OpenRouter, 1 HF, optional internal token)
+    private fun readSlotList(prefix: String, count: Int, fallbackCsvKey: String, legacyFirst: String): List<String> {
+        val slots = MutableList(count) { idx ->
+            runCatching {
+                cleanKey(encryptedPrefs.getString("$prefix${idx + 1}", "").orEmpty())
+            }.getOrDefault("")
+        }
+        if (slots.all { it.isBlank() }) {
+            val csv = runCatching { encryptedPrefs.getString(fallbackCsvKey, "").orEmpty() }.getOrDefault("")
+            val parsed = csv.split(',', '\n', ';').map { cleanKey(it) }.filter { it.isNotBlank() }
+            for (i in 0 until minOf(count, parsed.size)) {
+                slots[i] = parsed[i]
+            }
+        }
+        if (slots.isNotEmpty() && slots[0].isBlank() && legacyFirst.isNotBlank()) {
+            slots[0] = cleanKey(legacyFirst)
+        }
+        return slots
+    }
+
+    private fun readGeminiSlotsRaw(): List<String> = readSlotList(
+        prefix = KEY_GEMINI_SLOT_PREFIX,
+        count = MayaSettingsData.GEMINI_SLOT_COUNT,
+        fallbackCsvKey = KEY_GEMINI_KEYS_ENC_CSV,
+        legacyFirst = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+    )
+
+    private fun readGroqSlotsRaw(): List<String> = readSlotList(
+        prefix = KEY_GROQ_SLOT_PREFIX,
+        count = MayaSettingsData.GROQ_SLOT_COUNT,
+        fallbackCsvKey = KEY_GROQ_KEYS_ENC_CSV,
+        legacyFirst = ""
+    )
+
+    private fun readOpenRouterSlotsRaw(): List<String> = readSlotList(
+        prefix = KEY_OPENROUTER_SLOT_PREFIX,
+        count = MayaSettingsData.OPENROUTER_SLOT_COUNT,
+        fallbackCsvKey = KEY_OPENROUTER_KEYS_ENC_CSV,
+        legacyFirst = getOpenRouterApiKey()
+    )
+
+    private fun readHuggingFaceSlotRaw(): String =
+        runCatching { cleanKey(encryptedPrefs.getString(KEY_HF_KEY_ENC, "").orEmpty()) }.getOrDefault("")
+
+    fun saveApiKeySlots(
+        geminiSlots: List<String>,
+        groqSlots: List<String>,
+        openRouterSlots: List<String>,
+        huggingFaceKey: String,
+        optionalInternalToken: String? = null
+    ) {
+        val normGemini = List(MayaSettingsData.GEMINI_SLOT_COUNT) { idx ->
+            cleanKey(geminiSlots.getOrNull(idx).orEmpty())
+        }
+        val normGroq = List(MayaSettingsData.GROQ_SLOT_COUNT) { idx ->
+            cleanKey(groqSlots.getOrNull(idx).orEmpty())
+        }
+        val normOpenRouter = List(MayaSettingsData.OPENROUTER_SLOT_COUNT) { idx ->
+            cleanKey(openRouterSlots.getOrNull(idx).orEmpty())
+        }
+        val normHf = cleanKey(huggingFaceKey)
+
+        val previousPrimaryGemini = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        val newPrimaryGemini = normGemini.firstOrNull { it.isNotBlank() }.orEmpty()
+        val newPrimaryOpenRouter = normOpenRouter.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        runCatching {
+            val encEditor = encryptedPrefs.edit()
+            normGemini.forEachIndexed { idx, value ->
+                val k = "$KEY_GEMINI_SLOT_PREFIX${idx + 1}"
+                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+            }
+            normGroq.forEachIndexed { idx, value ->
+                val k = "$KEY_GROQ_SLOT_PREFIX${idx + 1}"
+                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+            }
+            normOpenRouter.forEachIndexed { idx, value ->
+                val k = "$KEY_OPENROUTER_SLOT_PREFIX${idx + 1}"
+                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+            }
+
+            val gemCsv = normGemini.filter { it.isNotBlank() }.joinToString(",")
+            val groqCsv = normGroq.filter { it.isNotBlank() }.joinToString(",")
+            val orCsv = normOpenRouter.filter { it.isNotBlank() }.joinToString(",")
+            if (gemCsv.isBlank()) encEditor.remove(KEY_GEMINI_KEYS_ENC_CSV) else encEditor.putString(KEY_GEMINI_KEYS_ENC_CSV, gemCsv)
+            if (groqCsv.isBlank()) encEditor.remove(KEY_GROQ_KEYS_ENC_CSV) else encEditor.putString(KEY_GROQ_KEYS_ENC_CSV, groqCsv)
+            if (orCsv.isBlank()) encEditor.remove(KEY_OPENROUTER_KEYS_ENC_CSV) else encEditor.putString(KEY_OPENROUTER_KEYS_ENC_CSV, orCsv)
+            if (normHf.isBlank()) encEditor.remove(KEY_HF_KEY_ENC) else encEditor.putString(KEY_HF_KEY_ENC, normHf)
+            if (newPrimaryOpenRouter.isBlank()) {
+                encEditor.remove(KEY_OPENROUTER_API_KEY_ENCRYPTED)
+            } else {
+                encEditor.putString(KEY_OPENROUTER_API_KEY_ENCRYPTED, newPrimaryOpenRouter)
+            }
+
+            if (optionalInternalToken != null) {
+                val cleanedTok = cleanKey(optionalInternalToken)
+                if (cleanedTok.isBlank()) {
+                    encEditor.remove(KEY_GITHUB_PAT_ENCRYPTED)
+                } else {
+                    encEditor.putString(KEY_GITHUB_PAT_ENCRYPTED, cleanedTok)
+                }
+            }
+            encEditor.commit()
+        }
+
+        val plainEditor = prefs.edit().putString(KEY_GEMINI_API_KEY, newPrimaryGemini)
+        if (optionalInternalToken != null) {
+            plainEditor.remove(KEY_GITHUB_PAT)
+        }
+        if (newPrimaryGemini != previousPrimaryGemini) {
+            plainEditor.remove(KEY_RESOLVED_KEY_FP)
+                .remove(KEY_RESOLVED_CHAT_MODEL)
+                .remove(KEY_RESOLVED_TTS_MODEL)
+                .remove(KEY_RESOLVED_BIDI_MODEL)
+        }
+        plainEditor.commit()
+        refreshSharedState()
+    }
+
+    // Internal encrypted + BuildConfig multi-key pool readers for ApiRouterManager (never exposed in logs)
     fun getGeminiKeyPool(): List<String> = buildKeyPool(
+        explicitSlots = readGeminiSlotsRaw(),
         buildConfigFields = listOf(
             "GEMINI_API_KEY_1", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3",
             "GEMINI_API_KEY_4", "GEMINI_API_KEY_5", "GEMINI_API_KEY"
         ),
         encryptedCsvKey = KEY_GEMINI_KEYS_ENC_CSV,
         legacySingle = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
-    ).take(5)
+    ).take(MayaSettingsData.GEMINI_SLOT_COUNT)
 
     fun getGroqKeyPool(): List<String> = buildKeyPool(
+        explicitSlots = readGroqSlotsRaw(),
         buildConfigFields = listOf("GROQ_API_KEY_1", "GROQ_API_KEY_2", "GROQ_API_KEY"),
         encryptedCsvKey = KEY_GROQ_KEYS_ENC_CSV,
         legacySingle = ""
-    ).take(2)
+    ).take(MayaSettingsData.GROQ_SLOT_COUNT)
 
     fun getOpenRouterKeyPool(): List<String> = buildKeyPool(
+        explicitSlots = readOpenRouterSlotsRaw(),
         buildConfigFields = listOf("OPENROUTER_API_KEY_1", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY"),
         encryptedCsvKey = KEY_OPENROUTER_KEYS_ENC_CSV,
         legacySingle = getOpenRouterApiKey()
-    ).take(2)
+    ).take(MayaSettingsData.OPENROUTER_SLOT_COUNT)
 
     fun getHuggingFaceKeyPool(): List<String> = buildKeyPool(
+        explicitSlots = listOf(readHuggingFaceSlotRaw()),
         buildConfigFields = listOf("HF_API_KEY_1", "HF_API_KEY", "HUGGINGFACE_API_KEY"),
         encryptedCsvKey = KEY_HF_KEY_ENC,
         legacySingle = ""
-    ).take(1)
+    ).take(MayaSettingsData.HF_SLOT_COUNT)
 
     private fun buildKeyPool(
+        explicitSlots: List<String>,
         buildConfigFields: List<String>,
         encryptedCsvKey: String,
         legacySingle: String
     ): List<String> {
         val result = LinkedHashSet<String>()
-        // 1. Optional BuildConfig fields injected from CI/Secrets (read via reflection so builds pass cleanly when absent)
+        // 1. User-configured encrypted Settings slots (highest priority)
+        explicitSlots.forEach { slot ->
+            val cleaned = cleanKey(slot)
+            if (cleaned.isNotBlank() && !isPlaceholderKey(cleaned)) {
+                result.add(cleaned)
+            }
+        }
+        // 2. EncryptedSharedPreferences CSV fallback pool
+        val encCsv = runCatching { encryptedPrefs.getString(encryptedCsvKey, "").orEmpty() }.getOrDefault("")
+        encCsv.split(',', '\n', ';')
+            .map { cleanKey(it) }
+            .filter { it.isNotBlank() && !isPlaceholderKey(it) }
+            .forEach { result.add(it) }
+        // 3. Legacy single stored key fallback
+        if (legacySingle.isNotBlank() && !isPlaceholderKey(legacySingle)) {
+            result.add(legacySingle)
+        }
+        // 4. Optional BuildConfig code fallbacks injected from CI/Secrets (read via reflection)
         buildConfigFields.forEach { fieldName ->
             readBuildConfigString(fieldName)?.let { cleaned ->
-                if (cleaned.isNotBlank() && !cleaned.startsWith("MY_")) {
+                if (cleaned.isNotBlank() && !isPlaceholderKey(cleaned)) {
                     result.add(cleaned)
                 }
             }
         }
-        // 2. EncryptedSharedPreferences internal pool
-        val encCsv = runCatching { encryptedPrefs.getString(encryptedCsvKey, "").orEmpty() }.getOrDefault("")
-        encCsv.split(',', '\n', ';')
-            .map { cleanKey(it) }
-            .filter { it.isNotBlank() }
-            .forEach { result.add(it) }
-        // 3. Legacy single stored key fallback
-        if (legacySingle.isNotBlank()) {
-            result.add(legacySingle)
-        }
         return result.toList()
+    }
+
+    private fun isPlaceholderKey(key: String): Boolean {
+        val upper = key.uppercase()
+        return upper.startsWith("MY_") ||
+            upper.startsWith("YOUR_") ||
+            upper.startsWith("REPLACE_") ||
+            upper == "CHANGEME" ||
+            upper == "TODO"
     }
 
     private fun readBuildConfigString(fieldName: String): String? = runCatching {

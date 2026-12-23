@@ -378,6 +378,7 @@ class MainActivity : ComponentActivity() {
                             onSaveAutoUnlockPin = viewModel::saveAutoUnlockPin,
                             onClearAutoUnlockPin = viewModel::clearAutoUnlockPin,
                             onSaveEmergencyContact = viewModel::saveEmergencyContact,
+                            onSaveApiKeySlots = viewModel::saveApiKeySlots,
                             onRequestDeviceAdmin = requestDeviceAdmin,
                             onOpenAccessibilitySettings = openAccessibilitySettings,
                             onOpenNotificationListenerSettings = openNotificationListenerSettings,

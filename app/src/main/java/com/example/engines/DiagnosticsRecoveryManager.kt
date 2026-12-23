@@ -32,6 +32,12 @@ data class DeviceHealthSnapshot(
     val notificationListenerActive: Boolean,
     val deviceAdminActive: Boolean,
     val assistantServiceRunning: Boolean,
+    val wsStatus: String = "Disconnected",
+    val wsCloseCode: Int = 0,
+    val wsCloseReason: String = "None",
+    val activeProvider: String = "None",
+    val lastFailedProvider: String = "None",
+    val lastFailedHttpCode: String = "None",
     val providerSummary: String,
     val lastCrashSummary: String
 )
@@ -132,14 +138,32 @@ object DiagnosticsRecoveryManager {
         val freeGb = (stat?.availableBytes ?: 0L).toDouble() / (1024.0 * 1024.0 * 1024.0)
         val totalGb = (stat?.totalBytes ?: 0L).toDouble() / (1024.0 * 1024.0 * 1024.0)
 
+        val routerDiag = apiRouter.getRouterDiagnostics()
+        val wsDiag = MayaAssistantService.getLastWsCloseDiagnostic()
         val chainStatus = apiRouter.getProviderSummary()
             .joinToString(" → ") { status ->
-                val state = if (status.configuredKeyCount > 0) "keyed(${status.configuredKeyCount})" else "auto-fallback"
+                val state = if (status.configuredKeyCount > 0) "slots(${status.configuredKeyCount})" else "fallback"
                 "${status.provider.displayName}:$state"
             }
-        val lastDiag = apiRouter.getLastDiagnosticSummary()
-        val wsStatusSummary = MayaAssistantService.getLastKnownWsStatusSummary()
-        val providerText = "Router Active (no slot block) • $chainStatus\nWS Status: $wsStatusSummary\nLast Provider/WS Error Note: $lastDiag"
+        val activeProviderLabel = if (wsDiag.status.equals("Connected", ignoreCase = true)) {
+            "Google Gemini Live WS (${wsDiag.activeModel}, slot ${wsDiag.activeKeySlot})"
+        } else {
+            "${routerDiag.activeProvider} (${routerDiag.activeModel})"
+        }
+        val lastFailedCode = if (routerDiag.lastFailedHttpOrErrorCode != "None") {
+            "${routerDiag.lastFailedProvider}:${routerDiag.lastFailedHttpOrErrorCode}"
+        } else if (wsDiag.closeCode != 0) {
+            "WS_${wsDiag.closeCode}"
+        } else {
+            "None"
+        }
+        val safeWsReason = redactSecrets(wsDiag.closeReason)
+        val providerText = buildString {
+            appendLine("Chain: $chainStatus")
+            appendLine("Active Provider: $activeProviderLabel")
+            appendLine("WS: ${wsDiag.status} (code=${wsDiag.closeCode}, reason=$safeWsReason)")
+            append("Last Failed: $lastFailedCode")
+        }
 
         return DeviceHealthSnapshot(
             batteryPercent = batteryPct,
@@ -154,10 +178,23 @@ object DiagnosticsRecoveryManager {
             notificationListenerActive = MayaNotificationListener.instance != null,
             deviceAdminActive = MayaDeviceAdminReceiver.isDeviceAdminActive(context),
             assistantServiceRunning = MayaAssistantService.isServiceRunning,
+            wsStatus = wsDiag.status,
+            wsCloseCode = wsDiag.closeCode,
+            wsCloseReason = safeWsReason,
+            activeProvider = activeProviderLabel,
+            lastFailedProvider = routerDiag.lastFailedProvider,
+            lastFailedHttpCode = lastFailedCode,
             providerSummary = providerText,
             lastCrashSummary = readCrashLog(context).lines().lastOrNull().orEmpty().ifBlank { "No crashes recorded." }
         )
     }
+
+    private fun redactSecrets(raw: String, maxLen: Int = 180): String = raw
+        .replace(Regex("key=[A-Za-z0-9_%\\-.]+"), "key=[REDACTED]")
+        .replace(Regex("Bearer\\s+[A-Za-z0-9_\\-.]+"), "Bearer [REDACTED]")
+        .replace(Regex("AIza[0-9A-Za-z_\\-]{10,}"), "[REDACTED]")
+        .replace(Regex("(sk-|gsk_|hf_|ghp_|github_pat_)[0-9A-Za-z_\\-]{8,}"), "[REDACTED]")
+        .take(maxLen)
 
     fun formatShareableReport(snapshot: DeviceHealthSnapshot): String = buildString {
         appendLine("Maya AI Diagnostics Report")
@@ -166,8 +203,13 @@ object DiagnosticsRecoveryManager {
         appendLine("RAM: ${snapshot.ramUsedMb} / ${snapshot.ramTotalMb} MB")
         appendLine("Storage: ${String.format(Locale.US, "%.1f / %.1f GB free", snapshot.freeStorageGb, snapshot.totalStorageGb)}")
         appendLine("Services: Accessibility=${snapshot.accessibilityActive}, Notifications=${snapshot.notificationListenerActive}, DeviceAdmin=${snapshot.deviceAdminActive}, CoreService=${snapshot.assistantServiceRunning}")
-        appendLine("Providers: ${snapshot.providerSummary}")
-        appendLine("Crash Log Tail: ${snapshot.lastCrashSummary}")
+        appendLine("WS Status: ${snapshot.wsStatus}")
+        appendLine("WS Close Code: ${snapshot.wsCloseCode}")
+        appendLine("WS Close Reason: ${redactSecrets(snapshot.wsCloseReason)}")
+        appendLine("Active Provider: ${redactSecrets(snapshot.activeProvider)}")
+        appendLine("Last Failed HTTP/Error Code: ${redactSecrets(snapshot.lastFailedHttpCode)}")
+        appendLine("Providers:\n${redactSecrets(snapshot.providerSummary.replace("\n", " | "), maxLen = 400)}")
+        appendLine("Crash Log Tail: ${redactSecrets(snapshot.lastCrashSummary, maxLen = 240)}")
     }
 
     private fun readNetworkLabel(context: Context): String {
