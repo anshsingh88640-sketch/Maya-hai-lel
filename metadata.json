@@ -1,0 +1,6 @@
+{
+  "name": "Maya AI",
+  "description": "Voice-first 3D VRM AI companion powered by Gemini Live Aoede voice, frameless floating overlay, interactive whiteboard, and locked persona modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

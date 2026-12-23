@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="maya_bg_deep">#090B1A</color>
+    <color name="maya_bg_mid">#12152E</color>
+    <color name="maya_cyan">#00E5FF</color>
+    <color name="maya_purple">#7C4DFF</color>
+    <color name="maya_green">#00E676</color>
+</resources>

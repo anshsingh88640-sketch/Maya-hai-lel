@@ -1,0 +1,1361 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.ApiRouterManager
+import com.example.ai.GeminiRestClient
+import com.example.audio.EnrolledVoiceProfile
+import com.example.audio.VoiceLockManager
+import com.example.data.MayaSettingsData
+import com.example.data.SafBackupManager
+import com.example.data.SecurePreferencesRepository
+import com.example.db.ExpenseEntity
+import com.example.db.ImportantVaultEntity
+import com.example.db.IndexedDocumentEntity
+import com.example.db.MayaMemoryRepository
+import com.example.db.MemoryEntity
+import com.example.db.NotificationHistoryEntity
+import com.example.db.ScheduledRoutineEntity
+import com.example.db.SkillExecutionLogEntity
+import com.example.db.SkillLibraryEntity
+import com.example.engines.AgentSkillsRegistry
+import com.example.engines.CreatorDeliverableType
+import com.example.engines.CreatorOutput
+import com.example.engines.CreatorWorkspaceEngine
+import com.example.engines.DeviceHealthSnapshot
+import com.example.engines.DiagnosticsRecoveryManager
+import com.example.engines.DocumentQaResult
+import com.example.engines.InstalledAppEntry
+import com.example.engines.KnowledgeDocumentEngine
+import com.example.engines.OnDeviceMlKitEngine
+import com.example.engines.PendingSensitiveAction
+import com.example.engines.PhoneAutomationCoordinator
+import com.example.engines.SchedulerFocusEngine
+import com.example.engines.StudyTeacherEngine
+import com.example.model.MayaLiveSnapshot
+import com.example.model.MayaPersona
+import com.example.model.MayaRuntimeBus
+import com.example.model.WhiteboardDrawCommand
+import com.example.model.WhiteboardNote
+import com.example.model.WhiteboardStroke
+import com.example.service.MayaAssistantService
+import com.example.service.MayaEdgeOverlayService
+import com.example.ui.screens.StudyTeacherUiState
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class MayaUiControlState(
+    val showWhiteboard: Boolean = false,
+    val showSettings: Boolean = false,
+    val showPermissionOnboarding: Boolean = false,
+    val showKeyboardInput: Boolean = false,
+    val showPersonaQuickBar: Boolean = false,
+    val typedMessage: String = "",
+    val settingsFeedback: String? = null,
+    val isTestingGeminiKey: Boolean = false,
+    val geminiTestStatusText: String? = null,
+    val geminiTestSucceeded: Boolean? = null,
+    // Whiteboard drawing state
+    val whiteboardStrokes: List<WhiteboardStroke> = emptyList(),
+    val selectedInkArgb: Long = 0xFF00E5FFL,
+    val strokeWidth: Float = 6f,
+    val isEraserMode: Boolean = false,
+    val whiteboardQuery: String = "",
+    val voiceLockPinFeedback: String? = null,
+    // Onboarding & Voice Guard state
+    val enrolledVoiceSamplesCount: Int = 0,
+    val enrolledVoiceProfiles: List<EnrolledVoiceProfile> = emptyList(),
+    val isRecordingVoiceGuard5s: Boolean = false,
+    val isKeyVerified: Boolean = false,
+    val isVoiceVerified: Boolean = false,
+    val isAutoListeningVoice: Boolean = false,
+    // Unified Maya Hub state
+    val showMayaHub: Boolean = false,
+    val hubStatusBanner: String? = null,
+    val isHubBusy: Boolean = false,
+    val filteredMemories: List<MemoryEntity>? = null,
+    val creatorOutput: CreatorOutput? = null,
+    val docQaResult: DocumentQaResult? = null,
+    val morningBriefing: String = "",
+    val installedApps: List<InstalledAppEntry> = emptyList(),
+    val healthSnapshot: DeviceHealthSnapshot? = null,
+    val pendingSensitiveAction: PendingSensitiveAction? = null,
+    val isBackupBusy: Boolean = false,
+    val backupStatusMessage: String? = null
+)
+
+class MayaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val prefsRepo = SecurePreferencesRepository(appContext)
+    private val memoryRepo = MayaMemoryRepository(appContext)
+    private val safBackupManager = SafBackupManager(appContext, memoryRepo, prefsRepo)
+    val apiRouterManager = ApiRouterManager(prefsRepo)
+    private val knowledgeEngine = KnowledgeDocumentEngine(appContext, memoryRepo, apiRouterManager)
+    private val creatorEngine = CreatorWorkspaceEngine(apiRouterManager)
+    val phoneAutomation = PhoneAutomationCoordinator(appContext)
+    private val schedulerEngine = SchedulerFocusEngine(appContext)
+    private val geminiRestClient = GeminiRestClient(
+        prefsRepo = prefsRepo,
+        onModelAutoResolved = { resolvedModel ->
+            prefsRepo.setGeminiModelId(resolvedModel)
+            MayaRuntimeBus.update { it.copy(activeLiveModel = "$resolvedModel • Aoede") }
+        }
+    )
+    private val mlKitEngine = OnDeviceMlKitEngine()
+    private val studyTeacherEngine = StudyTeacherEngine(appContext, geminiRestClient)
+
+    val settings: StateFlow<MayaSettingsData> = prefsRepo.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = prefsRepo.readSync()
+    )
+
+    val liveSnapshot: StateFlow<MayaLiveSnapshot> = MayaRuntimeBus.snapshot
+    val whiteboardNotes: StateFlow<List<WhiteboardNote>> = MayaRuntimeBus.whiteboardNotes
+    val whiteboardCommands: StateFlow<List<WhiteboardDrawCommand>> = MayaRuntimeBus.whiteboardCommands
+    val whiteboardVisibleRequest: StateFlow<Boolean?> = MayaRuntimeBus.whiteboardVisibleRequest
+
+    val importantVault: StateFlow<List<ImportantVaultEntity>> = memoryRepo.importantVault.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val recentExpenses: StateFlow<List<ExpenseEntity>> = memoryRepo.recentExpenses.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val installedSkills: StateFlow<List<SkillLibraryEntity>> = memoryRepo.skillLibrary.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val recentMemories: StateFlow<List<MemoryEntity>> = memoryRepo.recentMemories.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val notificationHistory: StateFlow<List<NotificationHistoryEntity>> = memoryRepo.notificationHistory.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val indexedDocuments: StateFlow<List<IndexedDocumentEntity>> = memoryRepo.indexedDocuments.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val scheduledRoutines: StateFlow<List<ScheduledRoutineEntity>> = memoryRepo.scheduledRoutines.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val skillExecutionLogs: StateFlow<List<SkillExecutionLogEntity>> = memoryRepo.skillExecutionLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _uiState = MutableStateFlow(MayaUiControlState())
+    val uiState: StateFlow<MayaUiControlState> = _uiState.asStateFlow()
+
+    private val _studyTeacherState = MutableStateFlow(StudyTeacherUiState())
+    val studyTeacherState: StateFlow<StudyTeacherUiState> = _studyTeacherState.asStateFlow()
+
+    private val biometricEngine = VoiceLockManager(appContext)
+
+    init {
+        DiagnosticsRecoveryManager.installCrashLogger(appContext)
+        viewModelScope.launch {
+            val initial = prefsRepo.getCurrentSettings()
+            MayaRuntimeBus.update { it.copy(persona = initial.activePersona) }
+            // Seed built-in local SKILL specs if missing (never overwrites user toggles)
+            AgentSkillsRegistry.builtInSkills.forEach { spec ->
+                if (memoryRepo.getSkillById(spec.skillId) == null) {
+                    memoryRepo.upsertSkill(AgentSkillsRegistry.toRoomEntity(spec))
+                }
+            }
+            val samplesCount = biometricEngine.getEnrolledSamplesCount()
+            val profiles = biometricEngine.getEnrolledProfiles()
+            val fullyEnrolled = biometricEngine.isFullyEnrolled()
+            val needsGate = !initial.onboardingCompleted
+            _uiState.update {
+                it.copy(
+                    showPermissionOnboarding = needsGate,
+                    enrolledVoiceSamplesCount = samplesCount,
+                    enrolledVoiceProfiles = profiles,
+                    isKeyVerified = apiRouterManager.hasAnyConfiguredProvider(),
+                    isVoiceVerified = fullyEnrolled
+                )
+            }
+            MayaRuntimeBus.update {
+                it.copy(voiceGuardThresholdPct = (initial.voiceGuardSensitivity * 100f).roundToInt())
+            }
+        }
+
+        // Observe voice-driven 15-Photo Study Teacher requests & hands-free Voice Q&A Revision answers
+        viewModelScope.launch {
+            MayaRuntimeBus.studyTeacherOpenRequest.collectLatest { openReq ->
+                if (openReq == true) {
+                    MayaRuntimeBus.consumeStudyTeacherOpenRequest()
+                    _uiState.update {
+                        it.copy(
+                            showWhiteboard = true,
+                            showSettings = false,
+                            showPersonaQuickBar = false
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            MayaRuntimeBus.studyRevisionAnswerInput.collectLatest { spokenAnswer ->
+                if (!spokenAnswer.isNullOrBlank()) {
+                    MayaRuntimeBus.consumeVoiceRevisionAnswer()
+                    submitStudyRevisionAnswer(spokenAnswer)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        mlKitEngine.close()
+    }
+
+    fun bootAssistantFromUserLaunch() {
+        prefsRepo.setManuallyKilled(false)
+        MayaRuntimeBus.clearTotalShutdownFlag()
+        runCatching { MayaAssistantService.start(appContext, forceManualBoot = true) }
+        runCatching { MayaEdgeOverlayService.startIfEnabled(appContext) }
+    }
+
+    fun startAssistantServiceSafe() {
+        if (prefsRepo.isManuallyKilledSync()) return
+        runCatching { MayaAssistantService.start(appContext) }
+        runCatching { MayaEdgeOverlayService.startIfEnabled(appContext) }
+    }
+
+    fun triggerTotalShutdownGamingMode() {
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                settingsFeedback = "Gaming Mode ON — Maya is shutting down completely to free RAM & GPU!"
+            )
+        }
+        MayaRuntimeBus.requestTotalShutdownAndDestroyVrm()
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_TOTAL_SHUTDOWN_GAMING
+        )
+    }
+
+    fun toggleCreatorEditingMode(enable: Boolean) {
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_CREATOR_EDITING_MODE,
+            if (enable) "on" else "off"
+        )
+        _uiState.update {
+            it.copy(
+                settingsFeedback = if (enable) {
+                    "Creator Editing Mode ON — DND, Busy Auto-Reply, Brightness 78% & CapCut!"
+                } else {
+                    "Creator Editing Mode OFF"
+                }
+            )
+        }
+    }
+
+    fun toggleMicrophone() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_TOGGLE_MIC)
+    }
+
+    fun wakeMicrophone() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_WAKE_MIC)
+    }
+
+    fun stopMayaSpeaking() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_STOP_SPEAKING)
+    }
+
+    fun launchFloatingOverlay() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_SHOW_OVERLAY)
+    }
+
+    fun hideFloatingOverlay() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_HIDE_OVERLAY)
+    }
+
+    fun toggleKeyboardInput() {
+        _uiState.update { it.copy(showKeyboardInput = !it.showKeyboardInput) }
+    }
+
+    fun updateTypedMessage(value: String) {
+        _uiState.update { it.copy(typedMessage = value) }
+    }
+
+    fun sendTypedMessage() {
+        val text = _uiState.value.typedMessage.trim()
+        if (text.isEmpty()) return
+        _uiState.update { it.copy(typedMessage = "", showKeyboardInput = false) }
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_SEND_TEXT,
+            text
+        )
+    }
+
+    fun toggleWhiteboard() {
+        _uiState.update {
+            it.copy(
+                showWhiteboard = !it.showWhiteboard,
+                showSettings = false,
+                showPersonaQuickBar = false
+            )
+        }
+    }
+
+    fun setWhiteboardVisibleFromVoice(visible: Boolean) {
+        _uiState.update {
+            it.copy(
+                showWhiteboard = visible,
+                showSettings = if (visible) false else it.showSettings
+            )
+        }
+        MayaRuntimeBus.consumeWhiteboardVisibilityRequest()
+    }
+
+    fun closeWhiteboard() {
+        _uiState.update { it.copy(showWhiteboard = false) }
+    }
+
+    fun toggleSettings() {
+        val freshProfiles = biometricEngine.getEnrolledProfiles()
+        _uiState.update {
+            it.copy(
+                showSettings = !it.showSettings,
+                showWhiteboard = false,
+                showPersonaQuickBar = false,
+                enrolledVoiceProfiles = freshProfiles,
+                enrolledVoiceSamplesCount = biometricEngine.getEnrolledSamplesCount(),
+                settingsFeedback = null
+            )
+        }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettings = false, settingsFeedback = null) }
+    }
+
+    fun openPermissionOnboarding() {
+        _uiState.update { it.copy(showPermissionOnboarding = true, showSettings = false) }
+    }
+
+    fun completePermissionOnboarding() {
+        viewModelScope.launch {
+            prefsRepo.setOnboardingCompleted(true)
+            _uiState.update { it.copy(showPermissionOnboarding = false) }
+            startAssistantServiceSafe()
+        }
+    }
+
+    // ==================== ENGINE VERIFICATION ====================
+
+    fun testKeyAndAoedeVoice(
+        apiKeyDraft: String = settings.value.geminiApiKey,
+        modelIdDraft: String = settings.value.geminiModelId
+    ) {
+        val savedKey = prefsRepo.saveGeminiConfigSync(apiKeyDraft, modelIdDraft)
+        if (savedKey.isEmpty()) {
+            val err = "Missing API Key — paste your Google AI Studio key (AIza...) first"
+            Toast.makeText(appContext, err, Toast.LENGTH_SHORT).show()
+            _uiState.update {
+                it.copy(
+                    isTestingGeminiKey = false,
+                    geminiTestSucceeded = false,
+                    geminiTestStatusText = err,
+                    settingsFeedback = err
+                )
+            }
+            return
+        }
+        Toast.makeText(appContext, "Key Saved (${savedKey.take(6)}...) — Testing Google Aoede Voice…", Toast.LENGTH_SHORT).show()
+        _uiState.update {
+            it.copy(
+                isTestingGeminiKey = true,
+                geminiTestSucceeded = null,
+                geminiTestStatusText = "Auto-resolving best Gemini Flash model & speaking live Google Aoede greeting…",
+                settingsFeedback = "Testing Gemini API Key + Google Aoede Voice…"
+            )
+        }
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_TEST_KEY_AND_AOEDE)
+
+        viewModelScope.launch {
+            val res = geminiRestClient.testApiKey(savedKey, SecurePreferencesRepository.normalizeModelId(modelIdDraft))
+            if (res.isSuccess) {
+                prefsRepo.setGeminiModelId(res.activeModel)
+            }
+            _uiState.update {
+                it.copy(
+                    isTestingGeminiKey = false,
+                    geminiTestSucceeded = res.isSuccess,
+                    geminiTestStatusText = if (res.isSuccess) {
+                        "200 OK • models/${res.activeModel} — Playing live Google Aoede greeting!"
+                    } else {
+                        res.message
+                    },
+                    settingsFeedback = res.message
+                )
+            }
+        }
+    }
+
+    fun verifyNativeMic() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_VERIFY_STT)
+    }
+
+    fun verifyFfmpegStudio() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_VERIFY_FFMPEG)
+    }
+
+    fun startAutoVadEnrollment() {
+        _uiState.update { it.copy(isAutoListeningVoice = true) }
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_AUTO_VAD_ENROLL_VOICE)
+        viewModelScope.launch {
+            delay(5500L)
+            val count = biometricEngine.getEnrolledSamplesCount()
+            _uiState.update {
+                it.copy(
+                    isAutoListeningVoice = false,
+                    enrolledVoiceSamplesCount = count,
+                    isVoiceVerified = biometricEngine.isFullyEnrolled()
+                )
+            }
+        }
+    }
+
+    fun enrollVoiceSample() {
+        startAutoVadEnrollment()
+    }
+
+    fun testVoiceMatch() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_TEST_VOICE_MATCH)
+    }
+
+    fun clearVoiceEnrollment() {
+        biometricEngine.clearEnrollment()
+        _uiState.update {
+            it.copy(
+                enrolledVoiceSamplesCount = 0,
+                enrolledVoiceProfiles = emptyList(),
+                isVoiceVerified = false
+            )
+        }
+        MayaRuntimeBus.update {
+            it.copy(
+                voiceGuardStatusText = "5s continuous boliye — yahan live match dikhega.",
+                voiceGuardMatchState = "IDLE",
+                voiceGuardBestMatchPct = 0,
+                voiceGuardStrikeCount = 0
+            )
+        }
+        Toast.makeText(appContext, "Cleared all enrolled voices.", Toast.LENGTH_SHORT).show()
+    }
+
+    fun addVoiceProfile5s(profileName: String) {
+        if (_uiState.value.isRecordingVoiceGuard5s) return
+        val cleanName = profileName.trim().ifBlank { "Boss" }
+        _uiState.update {
+            it.copy(
+                isRecordingVoiceGuard5s = true,
+                settingsFeedback = "Recording 5s voice sample for '$cleanName'… continuously boliye!"
+            )
+        }
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_ENROLL_5S_VOICE_PROFILE,
+            cleanName
+        )
+        viewModelScope.launch {
+            delay(5900L)
+            val profiles = biometricEngine.getEnrolledProfiles()
+            _uiState.update {
+                it.copy(
+                    isRecordingVoiceGuard5s = false,
+                    enrolledVoiceProfiles = profiles,
+                    enrolledVoiceSamplesCount = biometricEngine.getEnrolledSamplesCount(),
+                    isVoiceVerified = biometricEngine.hasAnyEnrolledVoice(),
+                    settingsFeedback = "Voice Guard profiles updated (${profiles.size} voice(s) enrolled)."
+                )
+            }
+        }
+    }
+
+    fun removeVoiceProfile(profileId: String) {
+        val updated = biometricEngine.removeVoiceProfile(profileId)
+        _uiState.update {
+            it.copy(
+                enrolledVoiceProfiles = updated,
+                enrolledVoiceSamplesCount = biometricEngine.getEnrolledSamplesCount(),
+                isVoiceVerified = biometricEngine.hasAnyEnrolledVoice(),
+                settingsFeedback = "Voice profile removed."
+            )
+        }
+    }
+
+    fun runLive5sVoiceGuardTest() {
+        if (_uiState.value.isRecordingVoiceGuard5s) return
+        _uiState.update {
+            it.copy(
+                isRecordingVoiceGuard5s = true,
+                settingsFeedback = "5s continuous boliye — live Voice Guard match check chal raha hai…"
+            )
+        }
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_LIVE_5S_VOICE_TEST
+        )
+        viewModelScope.launch {
+            delay(5900L)
+            _uiState.update { it.copy(isRecordingVoiceGuard5s = false) }
+        }
+    }
+
+    fun verifyApiKeyOnboarding(apiKey: String, modelId: String) {
+        val saved = prefsRepo.saveGeminiConfigSync(apiKey, modelId)
+        if (saved.isBlank()) {
+            Toast.makeText(appContext, "Please enter a valid Gemini API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
+        viewModelScope.launch {
+            val res = geminiRestClient.testApiKey(saved, modelId)
+            if (res.isSuccess) {
+                prefsRepo.setGeminiModelId(res.activeModel)
+                _uiState.update { it.copy(isKeyVerified = true, settingsFeedback = "Key Verified ✓ • models/${res.activeModel}") }
+                Toast.makeText(appContext, "Gemini Key & Aoede Voice Verified successfully!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(appContext, "Verification failed: ${res.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // ==================== 15-PHOTO INTERACTIVE STUDY TEACHER + VOICE Q&A REVISION ====================
+
+    fun addStudyPhotos(newUris: List<Uri>) {
+        if (newUris.isEmpty()) return
+        val current = _studyTeacherState.value.selectedPhotos
+        val merged = (current + newUris).distinct()
+        val capped = merged.take(StudyTeacherEngine.MAX_STUDY_PHOTOS)
+        val hitCap = merged.size > StudyTeacherEngine.MAX_STUDY_PHOTOS || capped.size >= StudyTeacherEngine.MAX_STUDY_PHOTOS
+        _studyTeacherState.update {
+            it.copy(
+                selectedPhotos = capped,
+                statusMessage = if (hitCap) {
+                    "15/15 Max photos selected! Tap 'Teach (${capped.size})' so Maya can explain every page & start Voice Q&A."
+                } else {
+                    "${capped.size}/15 study photos ready — tap 'Teach (${capped.size})' whenever ready!"
+                }
+            )
+        }
+        if (merged.size > StudyTeacherEngine.MAX_STUDY_PHOTOS) {
+            Toast.makeText(appContext, "Limit reached: Max 15 study photos allowed per lesson!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun removeStudyPhoto(uri: Uri) {
+        _studyTeacherState.update { st ->
+            val updated = st.selectedPhotos.filterNot { it == uri }
+            st.copy(
+                selectedPhotos = updated,
+                statusMessage = if (updated.isEmpty()) null else "${updated.size}/15 study photos selected"
+            )
+        }
+    }
+
+    fun clearStudyPhotos() {
+        MayaRuntimeBus.setStudyRevisionActive(false)
+        _studyTeacherState.update { StudyTeacherUiState() }
+    }
+
+    fun teachSelectedStudyPhotos() {
+        val st = _studyTeacherState.value
+        if (st.selectedPhotos.isEmpty() || st.isAnalyzingPhotos) return
+        val questionHint = _uiState.value.whiteboardQuery.trim()
+        if (questionHint.isNotEmpty()) {
+            _uiState.update { it.copy(whiteboardQuery = "") }
+        }
+
+        viewModelScope.launch {
+            _studyTeacherState.update {
+                it.copy(
+                    isAnalyzingPhotos = true,
+                    statusMessage = "Maya is reading all ${st.selectedPhotos.size} page(s) & diagrams via Gemini Vision…"
+                )
+            }
+            val cfg = prefsRepo.readSync()
+            val lesson = studyTeacherEngine.teachFromStudyPhotos(
+                photoUris = st.selectedPhotos,
+                userQuestionHint = questionHint,
+                apiKey = cfg.geminiApiKey,
+                preferredModel = cfg.geminiModelId
+            )
+
+            if (!lesson.isSuccess) {
+                val err = lesson.errorMessage ?: "Could not analyze study photos."
+                _studyTeacherState.update {
+                    it.copy(isAnalyzingPhotos = false, statusMessage = err)
+                }
+                Toast.makeText(appContext, err, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+
+            // Stream dynamic Whiteboard diagrams & page notes smoothly
+            val timeLabel = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+            lesson.pageNotes.reversed().forEach { (title, body) ->
+                MayaRuntimeBus.addWhiteboardNote(title, body, timeLabel)
+            }
+            viewModelScope.launch {
+                for (cmd in lesson.whiteboardCommands) {
+                    MayaRuntimeBus.emitWhiteboardCommand(cmd)
+                    delay(320L)
+                }
+            }
+
+            val hasQuiz = lesson.revisionQuestions.isNotEmpty()
+            MayaRuntimeBus.setStudyRevisionActive(hasQuiz)
+            _studyTeacherState.update {
+                it.copy(
+                    isAnalyzingPhotos = false,
+                    activeTopicTitle = lesson.topicTitle,
+                    statusMessage = "Lesson Ready: ${lesson.topicTitle} • ${lesson.revisionQuestions.size} Q&A Revision questions unlocked!",
+                    isRevisionActive = hasQuiz,
+                    revisionQuestions = lesson.revisionQuestions,
+                    currentQuestionIndex = 0,
+                    correctCount = 0,
+                    lastEvaluationFeedback = null
+                )
+            }
+
+            val firstQuestionPrompt = lesson.revisionQuestions.firstOrNull()?.let { q1 ->
+                " Ab chhota sa revision check! Pehla sawaal: ${q1.question}"
+            }.orEmpty()
+            MayaAssistantService.dispatchAction(
+                appContext,
+                MayaAssistantService.ACTION_SPEAK_TEXT,
+                lesson.spokenExplanation + firstQuestionPrompt
+            )
+        }
+    }
+
+    fun submitStudyRevisionAnswer(answer: String) {
+        val st = _studyTeacherState.value
+        val activeQ = st.currentQuestion ?: return
+        if (!st.isRevisionActive || answer.isBlank()) return
+
+        viewModelScope.launch {
+            _studyTeacherState.update {
+                it.copy(statusMessage = "Checking your answer for Q${activeQ.number}…")
+            }
+            val cfg = prefsRepo.readSync()
+            val eval = studyTeacherEngine.evaluateRevisionAnswer(
+                question = activeQ,
+                userAnswer = answer,
+                topicTitle = st.activeTopicTitle,
+                apiKey = cfg.geminiApiKey,
+                preferredModel = cfg.geminiModelId
+            )
+
+            val newCorrect = st.correctCount + if (eval.isCorrect) 1 else 0
+            val nextIdx = st.currentQuestionIndex + 1
+            val totalQs = st.revisionQuestions.size
+
+            if (nextIdx < totalQs) {
+                val nextQ = st.revisionQuestions[nextIdx]
+                _studyTeacherState.update {
+                    it.copy(
+                        currentQuestionIndex = nextIdx,
+                        correctCount = newCorrect,
+                        lastEvaluationFeedback = eval.feedbackHinglish,
+                        statusMessage = "Q${nextIdx + 1}/$totalQs ready — speak or type your answer!"
+                    )
+                }
+                MayaAssistantService.dispatchAction(
+                    appContext,
+                    MayaAssistantService.ACTION_SPEAK_TEXT,
+                    "${eval.feedbackHinglish} Agla sawaal number ${nextIdx + 1}: ${nextQ.question}"
+                )
+            } else {
+                MayaRuntimeBus.setStudyRevisionActive(false)
+                val finalSummary = "${eval.feedbackHinglish} Shabash Ansh! Revision complete — tumhara score $newCorrect out of $totalQs hai! Ab ye topic tumhe pakka yaad rahega!"
+                _studyTeacherState.update {
+                    it.copy(
+                        isRevisionActive = false,
+                        correctCount = newCorrect,
+                        lastEvaluationFeedback = finalSummary,
+                        statusMessage = "Revision Complete! Score: $newCorrect/$totalQs"
+                    )
+                }
+                MayaAssistantService.dispatchAction(
+                    appContext,
+                    MayaAssistantService.ACTION_SPEAK_TEXT,
+                    finalSummary
+                )
+            }
+        }
+    }
+
+    fun skipStudyRevisionQuestion() {
+        val st = _studyTeacherState.value
+        if (!st.isRevisionActive) return
+        val skippedQ = st.currentQuestion
+        val nextIdx = st.currentQuestionIndex + 1
+        if (nextIdx < st.revisionQuestions.size) {
+            val nextQ = st.revisionQuestions[nextIdx]
+            val msg = "Koi baat nahi Ansh! Iska concept tha: ${skippedQ?.expectedConcept.orEmpty()}. Agla sawaal: ${nextQ.question}"
+            _studyTeacherState.update {
+                it.copy(
+                    currentQuestionIndex = nextIdx,
+                    lastEvaluationFeedback = msg
+                )
+            }
+            MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_SPEAK_TEXT, msg)
+        } else {
+            endStudyRevisionMode()
+        }
+    }
+
+    fun endStudyRevisionMode() {
+        val st = _studyTeacherState.value
+        MayaRuntimeBus.setStudyRevisionActive(false)
+        _studyTeacherState.update {
+            it.copy(
+                isRevisionActive = false,
+                statusMessage = "Revision ended • Score: ${st.correctCount}/${st.revisionQuestions.size}"
+            )
+        }
+    }
+
+    // ==================== STAGE 4: VOICE LOCK FALLBACK PIN ====================
+
+    fun verifyVoiceLockPinFallback(enteredPin: String) {
+        val savedPin = prefsRepo.getAutoUnlockPin()
+        val msg = when {
+            savedPin.length < 4 -> "No fallback PIN saved yet — set a 4–8 digit Auto-Unlock PIN in Settings first."
+            biometricEngine.verifyFallbackPin(enteredPin, savedPin) -> "Fallback PIN verified ✓ — Voice Lock bypass works safely."
+            else -> "Incorrect PIN — try again."
+        }
+        _uiState.update { it.copy(voiceLockPinFeedback = msg, settingsFeedback = msg) }
+    }
+
+    // ==================== PERSONA & GEMINI CONFIG ====================
+
+    fun togglePersonaQuickBar() {
+        _uiState.update { it.copy(showPersonaQuickBar = !it.showPersonaQuickBar) }
+    }
+
+    fun selectLockedPersona(persona: MayaPersona) {
+        viewModelScope.launch {
+            prefsRepo.setLockedPersona(persona)
+            MayaRuntimeBus.update {
+                it.copy(
+                    persona = persona,
+                    liveSubtitle = when (persona) {
+                        MayaPersona.DOST -> "DOST mode locked! Bol Ansh bhai, kya scene hai? 🔥"
+                        MayaPersona.GF -> "GF mode locked jaan! Ab sirf main aur tum, bolo babu 💖"
+                        MayaPersona.BIWI -> "BIWI mode locked Ansh! Bolo kya hukum hai mere liye? ✨"
+                    }
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    showPersonaQuickBar = false,
+                    settingsFeedback = "Persona locked to ${persona.displayName}"
+                )
+            }
+            MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_RELOAD_CONFIG)
+        }
+    }
+
+    fun saveGeminiApiKey(apiKey: String, modelId: String) {
+        val savedKey = prefsRepo.saveGeminiConfigSync(apiKey, modelId)
+        val toastText = if (savedKey.isNotEmpty()) {
+            "Key Saved (${savedKey.take(6)}...)"
+        } else {
+            "Gemini API Key cleared (OfflineFallback active)"
+        }
+        Toast.makeText(appContext, toastText, Toast.LENGTH_SHORT).show()
+
+        _uiState.update {
+            it.copy(
+                settingsFeedback = if (savedKey.isEmpty()) {
+                    "Gemini Key cleared — offline tools & FFmpeg Studio still active."
+                } else {
+                    "Key Saved (${savedKey.take(6)}...) — Discovering active Gemini models…"
+                },
+                geminiTestStatusText = null,
+                geminiTestSucceeded = null
+            )
+        }
+        MayaRuntimeBus.update { it.copy(lastConnectionError = null) }
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_RELOAD_CONFIG)
+
+        if (savedKey.isNotEmpty()) {
+            viewModelScope.launch {
+                val resolved = geminiRestClient.discoverAndCacheModels(savedKey, forceRefresh = true)
+                if (resolved.fromLiveDiscovery) {
+                    prefsRepo.setGeminiModelId(resolved.chatModelId)
+                    MayaRuntimeBus.update { it.copy(activeLiveModel = "${resolved.chatModelId} • Aoede") }
+                    _uiState.update {
+                        it.copy(
+                            settingsFeedback = "Key Saved • Auto-resolved: ${resolved.chatModelName} (tap 'Test Key & Aoede Voice')"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            settingsFeedback = "Key Saved (${savedKey.take(6)}...) — tap 'Test Key & Aoede Voice' to verify!"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setDarkThemeEnabled(enabled: Boolean) {
+        prefsRepo.setDarkThemeEnabled(enabled)
+    }
+
+    fun saveEmergencyContact(contact: String) {
+        viewModelScope.launch {
+            prefsRepo.setEmergencyContact(contact)
+            _uiState.update {
+                it.copy(settingsFeedback = "Code Red emergency contact saved: ${contact.ifBlank { "Mummy" }}")
+            }
+        }
+    }
+
+    fun setAutoOverlayOnBackground(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAutoOverlayOnBackground(enabled)
+        }
+    }
+
+    fun setStrictVoiceLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setStrictVoiceLockEnabled(enabled)
+            _uiState.update {
+                it.copy(
+                    settingsFeedback = if (enabled) {
+                        "Voice Guard ON — Boss voice protection active!"
+                    } else {
+                        "Voice Guard OFF — open live mic listening active"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setAwayGuardModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAwayGuardModeEnabled(enabled)
+            _uiState.update {
+                it.copy(
+                    settingsFeedback = if (enabled) {
+                        "Away / Guard Mode ON — Strike 1 warning, Strike 2 auto-locks phone!"
+                    } else {
+                        "Away / Guard Mode OFF"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setVoiceGuardSensitivity(value: Float) {
+        val clamped = value.coerceIn(0.15f, 0.95f)
+        prefsRepo.setVoiceGuardSensitivity(clamped)
+        MayaRuntimeBus.update {
+            it.copy(voiceGuardThresholdPct = (clamped * 100f).roundToInt())
+        }
+    }
+
+    fun setPermanentRainbowEdgeGlow(enabled: Boolean) {
+        prefsRepo.setPermanentRainbowEdgeGlow(enabled)
+        if (enabled) {
+            MayaEdgeOverlayService.startIfEnabled(appContext)
+        } else {
+            MayaEdgeOverlayService.stop(appContext)
+        }
+        _uiState.update {
+            it.copy(
+                settingsFeedback = if (enabled) {
+                    "Permanent Rainbow Edge Glow ON — visible across all apps & lock screen"
+                } else {
+                    "Permanent Rainbow Edge Glow OFF"
+                }
+            )
+        }
+    }
+
+    fun setOfflineWakeWordEnabled(enabled: Boolean) {
+        prefsRepo.setOfflineWakeWordEnabled(enabled)
+        _uiState.update {
+            it.copy(
+                settingsFeedback = if (enabled) {
+                    "Offline 'Maya' Wake Word ON (0 API quota on lock screen & background)"
+                } else {
+                    "Offline 'Maya' Wake Word OFF"
+                }
+            )
+        }
+    }
+
+    fun setBusyModeEnabled(enabled: Boolean) {
+        prefsRepo.setBusyModeEnabled(enabled)
+        MayaRuntimeBus.update { it.copy(isAwayModeActive = enabled) }
+        _uiState.update {
+            it.copy(
+                settingsFeedback = if (enabled) {
+                    "Busy Mode ON — Maya will silently auto-reply on WhatsApp, Instagram & Gmail"
+                } else {
+                    "Busy Mode OFF — Maya will read your summary & ask before replying"
+                }
+            )
+        }
+    }
+
+    fun saveAutoUnlockPin(pin: String) {
+        val ok = prefsRepo.saveAutoUnlockPin(pin)
+        val msg = if (ok) {
+            "Auto-Unlock PIN encrypted & saved via EncryptedSharedPreferences ✓"
+        } else {
+            "Enter at least 4 digits for Auto-Unlock PIN"
+        }
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearAutoUnlockPin() {
+        prefsRepo.clearAutoUnlockPin()
+        val msg = "Auto-Unlock PIN removed from encrypted storage."
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun saveAntiTheftSecretCode(code: String) {
+        val ok = prefsRepo.saveAntiTheftSecretCode(code)
+        val msg = if (ok) {
+            "Anti-Theft Secret SMS Code encrypted & armed ✓"
+        } else {
+            "Enter a secret recovery code of at least 4 characters"
+        }
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearAntiTheftSecretCode() {
+        prefsRepo.clearAntiTheftSecretCode()
+        val msg = "Anti-Theft Secret SMS Code cleared."
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun exportMonthlyExpensesXlsx() {
+        MayaAssistantService.dispatchAction(appContext, MayaAssistantService.ACTION_EXPORT_EXPENSES_XLSX)
+        _uiState.update { it.copy(settingsFeedback = "Exporting monthly expenses to Downloads/MayaAI/ (.xlsx)…") }
+    }
+
+    // Maya Hub manages built-in skills, memory, creator workspace, docs, scheduling & diagnostics.
+
+    // ==================== WHITEBOARD ACTIONS ====================
+
+    fun addWhiteboardStroke(stroke: WhiteboardStroke) {
+        if (stroke.points.size < 2) return
+        _uiState.update { it.copy(whiteboardStrokes = it.whiteboardStrokes + stroke) }
+    }
+
+    fun selectWhiteboardInk(argb: Long) {
+        _uiState.update { it.copy(selectedInkArgb = argb, isEraserMode = false) }
+    }
+
+    fun toggleWhiteboardEraser() {
+        _uiState.update { it.copy(isEraserMode = !it.isEraserMode) }
+    }
+
+    fun cycleStrokeWidth() {
+        _uiState.update { current ->
+            val next = when {
+                current.strokeWidth < 5f -> 6f
+                current.strokeWidth < 10f -> 12f
+                else -> 3.5f
+            }
+            current.copy(strokeWidth = next)
+        }
+    }
+
+    fun undoWhiteboardStroke() {
+        _uiState.update { current ->
+            if (current.whiteboardStrokes.isEmpty()) current
+            else current.copy(whiteboardStrokes = current.whiteboardStrokes.dropLast(1))
+        }
+    }
+
+    fun clearWhiteboard() {
+        _uiState.update { it.copy(whiteboardStrokes = emptyList()) }
+        MayaRuntimeBus.clearWhiteboardNotes()
+    }
+
+    fun updateWhiteboardQuery(q: String) {
+        _uiState.update { it.copy(whiteboardQuery = q) }
+    }
+
+    fun askMayaOnWhiteboard() {
+        val query = _uiState.value.whiteboardQuery.trim()
+        if (query.isEmpty()) return
+        _uiState.update { it.copy(whiteboardQuery = "") }
+
+        // If 15-Photo Study Teacher Q&A Revision mode is active, treat input as Ansh's quiz answer!
+        if (_studyTeacherState.value.isRevisionActive) {
+            submitStudyRevisionAnswer(query)
+            return
+        }
+
+        MayaAssistantService.dispatchAction(
+            appContext,
+            MayaAssistantService.ACTION_SEND_WHITEBOARD_QUERY,
+            query
+        )
+    }
+
+    // ==================== UNIFIED MAYA HUB WORKSPACE ACTIONS ====================
+
+    fun openMayaHub() {
+        _uiState.update {
+            it.copy(
+                showMayaHub = true,
+                showSettings = false,
+                showWhiteboard = false,
+                showPersonaQuickBar = false,
+                hubStatusBanner = null
+            )
+        }
+        refreshHealthDiagnostics()
+        refreshMorningBriefing()
+        viewModelScope.launch(Dispatchers.IO) {
+            val apps = phoneAutomation.listInstalledApps()
+            _uiState.update { it.copy(installedApps = apps) }
+        }
+    }
+
+    fun closeMayaHub() {
+        _uiState.update { it.copy(showMayaHub = false) }
+    }
+
+    fun toggleBuiltInSkill(skillId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val nextStatus = if (enabled) "INSTALLED" else "DISABLED"
+            val msg = if (enabled) "Enabled" else "Paused"
+            val existing = memoryRepo.getSkillById(skillId)
+            if (existing != null) {
+                memoryRepo.updateSkillStatusAndTest(skillId, nextStatus, msg)
+                memoryRepo.logSkillEvent(skillId, existing.name, nextStatus, msg)
+            } else {
+                AgentSkillsRegistry.builtInSkills.find { it.skillId == skillId }?.let { spec ->
+                    memoryRepo.upsertSkill(AgentSkillsRegistry.toRoomEntity(spec, enabled = enabled))
+                    memoryRepo.logSkillEvent(skillId, spec.name, nextStatus, msg)
+                }
+            }
+            _uiState.update {
+                it.copy(hubStatusBanner = "Skill ${if (enabled) "enabled" else "paused"}.")
+            }
+        }
+    }
+
+    fun searchMemoriesSemantic(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(filteredMemories = null, hubStatusBanner = null) }
+            return
+        }
+        viewModelScope.launch {
+            val hits = memoryRepo.semanticSearchMemories(trimmed, limit = 20)
+            _uiState.update {
+                it.copy(
+                    filteredMemories = hits,
+                    hubStatusBanner = "Found ${hits.size} matching memory item(s)."
+                )
+            }
+        }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch {
+            memoryRepo.deleteMemory(id)
+            _uiState.update { st ->
+                st.copy(
+                    filteredMemories = st.filteredMemories?.filterNot { it.id == id },
+                    hubStatusBanner = "Memory entry deleted."
+                )
+            }
+        }
+    }
+
+    fun generateCreatorAsset(topic: String, type: CreatorDeliverableType) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isHubBusy = true, hubStatusBanner = "Generating ${type.label}…")
+            }
+            val output = creatorEngine.generate(topic = topic, deliverable = type)
+            _uiState.update {
+                it.copy(
+                    isHubBusy = false,
+                    creatorOutput = output,
+                    hubStatusBanner = "Generated ${type.label} (${output.sourceLabel})."
+                )
+            }
+        }
+    }
+
+    fun clearNotificationHistory() {
+        viewModelScope.launch {
+            memoryRepo.clearNotificationHistory()
+            _uiState.update { it.copy(hubStatusBanner = "Notification history cleared.") }
+        }
+    }
+
+    fun refreshMorningBriefing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val routines = memoryRepo.getEnabledRoutinesSnapshot().map { "${it.timeLabel} — ${it.title}" }
+            val snap = DiagnosticsRecoveryManager.collectSnapshot(appContext, apiRouterManager)
+            val briefing = schedulerEngine.buildMorningBriefing(
+                routineTitles = routines,
+                freeStorageGb = snap.freeStorageGb
+            )
+            _uiState.update { it.copy(morningBriefing = briefing, healthSnapshot = snap) }
+        }
+    }
+
+    fun addRoutine(title: String, timeLabel: String) {
+        viewModelScope.launch {
+            memoryRepo.addScheduledRoutine(title = title, timeLabel = timeLabel)
+            _uiState.update { it.copy(hubStatusBanner = "Routine saved: $title at $timeLabel") }
+            refreshMorningBriefing()
+        }
+    }
+
+    fun toggleRoutine(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            memoryRepo.setRoutineEnabled(id, enabled)
+            refreshMorningBriefing()
+        }
+    }
+
+    fun deleteRoutine(id: Long) {
+        viewModelScope.launch {
+            memoryRepo.deleteScheduledRoutine(id)
+            _uiState.update { it.copy(hubStatusBanner = "Routine removed.") }
+            refreshMorningBriefing()
+        }
+    }
+
+    fun indexPdfFromUri(uri: Uri) {
+        safBackupManager.persistReadPermission(uri)
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Indexing PDF document…") }
+            val res = knowledgeEngine.indexPdfFromUri(uri)
+            res.onSuccess { doc ->
+                _uiState.update {
+                    it.copy(
+                        isHubBusy = false,
+                        hubStatusBanner = "Indexed '${doc.title}' (${doc.contentText.length} chars)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isHubBusy = false,
+                        hubStatusBanner = "PDF indexing failed: ${err.message ?: "Unreadable PDF"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun indexArticleUrl(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Fetching HTTPS article…") }
+            val res = knowledgeEngine.indexPublicWebArticle(url)
+            res.onSuccess { doc ->
+                _uiState.update {
+                    it.copy(
+                        isHubBusy = false,
+                        hubStatusBanner = "Indexed article '${doc.title}' (${doc.contentText.length} chars)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isHubBusy = false,
+                        hubStatusBanner = "Article fetch blocked/failed: ${err.message ?: "Invalid URL"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun askDocuments(question: String) {
+        val clean = question.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Searching indexed documents…") }
+            val result = knowledgeEngine.answerQuestion(clean)
+            _uiState.update {
+                it.copy(
+                    isHubBusy = false,
+                    docQaResult = result,
+                    hubStatusBanner = if (result.matchedDocTitles.isEmpty()) {
+                        "No matching excerpts found in indexed docs."
+                    } else {
+                        "Matched ${result.matchedDocTitles.size} document(s)."
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteIndexedDocument(id: Long) {
+        viewModelScope.launch {
+            memoryRepo.deleteIndexedDocument(id)
+            _uiState.update { it.copy(hubStatusBanner = "Document removed from index.") }
+        }
+    }
+
+    fun launchInstalledApp(packageName: String) {
+        val msg = phoneAutomation.launchAppByPackage(packageName)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun openSystemShortcut(action: String) {
+        val msg = phoneAutomation.openSystemSettings(action)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun refreshHealthDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = DiagnosticsRecoveryManager.collectSnapshot(appContext, apiRouterManager)
+            _uiState.update { it.copy(healthSnapshot = snap) }
+        }
+    }
+
+    fun clearCrashLog() {
+        DiagnosticsRecoveryManager.clearCrashLog(appContext)
+        refreshHealthDiagnostics()
+        _uiState.update { it.copy(hubStatusBanner = "Crash diagnostic log cleared.") }
+    }
+
+    fun requestSensitiveConfirmation(action: PendingSensitiveAction) {
+        _uiState.update { it.copy(pendingSensitiveAction = action) }
+    }
+
+    fun confirmPendingAction() {
+        val pending = _uiState.value.pendingSensitiveAction ?: return
+        _uiState.update { it.copy(pendingSensitiveAction = null) }
+        val result = runCatching { pending.onConfirm.invoke() }
+            .getOrElse { "Action failed: ${it.message ?: "unknown error"}" }
+        _uiState.update { it.copy(hubStatusBanner = result, settingsFeedback = result) }
+    }
+
+    fun cancelPendingAction() {
+        _uiState.update { it.copy(pendingSensitiveAction = null, hubStatusBanner = "Action cancelled.") }
+    }
+
+    fun clearSkillExecutionLogs() {
+        viewModelScope.launch {
+            memoryRepo.clearSkillExecutionLogs()
+        }
+    }
+
+
+    fun onSafBackupFolderPicked(treeUri: Uri) {
+        safBackupManager.persistTreePermission(treeUri)
+        _uiState.update {
+            it.copy(backupStatusMessage = "Backup folder linked via Android SAF ✓ (no broad storage permission used)")
+        }
+    }
+
+    fun onOfflineVrmFilePicked(docUri: Uri) {
+        safBackupManager.persistReadPermission(docUri)
+        _uiState.update {
+            it.copy(backupStatusMessage = "Offline .vrm avatar reference saved safely via SAF ✓")
+        }
+    }
+
+    fun exportBackupToSaf() {
+        val folderUri = settings.value.backupFolderUri
+        if (folderUri.isBlank()) {
+            _uiState.update { it.copy(backupStatusMessage = "Pick an SD card or backup folder first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackupBusy = true, backupStatusMessage = "Exporting memories & skills JSON…") }
+            val res = safBackupManager.exportBackupToTree(folderUri)
+            res.onSuccess { summary ->
+                val msg = "Exported ${summary.fileName} (${summary.memoriesCount} memories, ${summary.skillsCount} skills, ${summary.logsCount} logs). Secrets excluded."
+                memoryRepo.logSkillEvent("backup", "SAF", "BACKUP_EXPORT", msg)
+                _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            }.onFailure { err ->
+                val msg = "Export failed: ${err.message ?: "Unknown SAF error"}"
+                memoryRepo.logSkillEvent("backup", "SAF", "FAILED", msg, isError = true)
+                _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            }
+        }
+    }
+
+    fun restoreBackupFromSaf() {
+        val folderUri = settings.value.backupFolderUri
+        if (folderUri.isBlank()) {
+            _uiState.update { it.copy(backupStatusMessage = "Pick your SD card / backup folder first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackupBusy = true, backupStatusMessage = "Restoring memories & skills JSON…") }
+            val res = safBackupManager.restoreBackupFromTree(folderUri)
+            res.onSuccess { summary ->
+                val msg = "Restored ${summary.memoriesCount} memories, ${summary.skillsCount} skills, ${summary.logsCount} logs. Credentials remain excluded from backup."
+                memoryRepo.logSkillEvent("backup", "SAF", "BACKUP_RESTORE", msg)
+                _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            }.onFailure { err ->
+                val msg = "Restore failed: ${err.message ?: "Invalid or missing backup JSON"}"
+                memoryRepo.logSkillEvent("backup", "SAF", "FAILED", msg, isError = true)
+                _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            }
+        }
+    }
+}
