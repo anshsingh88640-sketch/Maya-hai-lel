@@ -138,7 +138,8 @@ object DiagnosticsRecoveryManager {
                 "${status.provider.displayName}:$state"
             }
         val lastDiag = apiRouter.getLastDiagnosticSummary()
-        val providerText = "Router Active (no slot block) • $chainStatus\nLast Router Note: $lastDiag"
+        val wsStatusSummary = MayaAssistantService.getLastKnownWsStatusSummary()
+        val providerText = "Router Active (no slot block) • $chainStatus\nWS Status: $wsStatusSummary\nLast Provider/WS Error Note: $lastDiag"
 
         return DeviceHealthSnapshot(
             batteryPercent = batteryPct,

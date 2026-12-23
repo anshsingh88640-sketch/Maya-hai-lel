@@ -112,6 +112,18 @@ class GeminiLiveAudioClient(
     @Volatile
     private var lastFailureDetail: String = ""
 
+    @Volatile
+    private var lastWsCloseCode: Int = 0
+
+    @Volatile
+    private var lastWsCloseReason: String = ""
+
+    fun getLastWsStatusSummary(): String = if (lastWsCloseCode != 0) {
+        "Disconnected (WS Code $lastWsCloseCode: ${lastWsCloseReason.take(40)})"
+    } else {
+        lastWsStatus
+    }
+
     private val activeSocketSessionId = AtomicLong(0L)
     private val isSetupComplete = AtomicBoolean(false)
     private val isConnecting = AtomicBoolean(false)
@@ -463,6 +475,8 @@ class GeminiLiveAudioClient(
         val wasReady = isSetupComplete.getAndSet(false)
         isConnecting.set(false)
         webSocket = null
+        lastWsCloseCode = code
+        lastWsCloseReason = reason
         val safeReason = reason.replace(Regex("key=[A-Za-z0-9_\\-.]+"), "key=[REDACTED]")
         lastFailureDetail = "Code $code: ${safeReason.ifBlank { "closed" }}".take(96)
         onConnectedModelChanged(activeModelName, false)
@@ -583,6 +597,8 @@ class GeminiLiveAudioClient(
                 transientReconnectCount.set(0L)
                 isConnecting.set(false)
                 isSetupComplete.set(true)
+                lastWsCloseCode = 0
+                lastWsCloseReason = ""
                 lastFailureDetail = ""
                 Log.i(TAG, "Gemini Live READY [session=$sessionId] on $activeModelName with Aoede voice!")
                 emitTelemetry("Connected", force = true)

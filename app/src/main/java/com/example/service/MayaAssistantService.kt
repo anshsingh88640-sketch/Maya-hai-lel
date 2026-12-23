@@ -155,8 +155,19 @@ class MayaAssistantService : Service() {
         const val EXTRA_TEXT = "extra_text"
 
         @Volatile
+        var instance: MayaAssistantService? = null
+            private set
+
+        @Volatile
         var isServiceRunning: Boolean = false
             private set
+
+        fun getLastKnownWsStatusSummary(): String {
+            val svc = instance ?: return "Service Stopped (WS Disconnected)"
+            return runCatching {
+                svc.liveAudioClient.getLastWsStatusSummary()
+            }.getOrDefault("Disconnected")
+        }
 
         fun start(context: Context, forceManualBoot: Boolean = false) {
             val prefs = SecurePreferencesRepository(context.applicationContext)
@@ -1197,6 +1208,7 @@ class MayaAssistantService : Service() {
     }
 
     override fun onDestroy() {
+        instance = null
         isServiceRunning = false
         teardownInternal()
         super.onDestroy()
