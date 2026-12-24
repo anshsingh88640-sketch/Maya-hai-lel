@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Api
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BusinessCenter
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Source
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
@@ -99,14 +102,25 @@ import com.example.engines.CreatorProject
 import com.example.engines.DigitalProductItem
 import com.example.engines.FreelanceClientLead
 import com.example.engines.MoneyLedgerSnapshot
+import com.example.data.TaskHistoryRecord
+import com.example.data.WorkspaceHealthSummary
 import com.example.integrations.ManagedIntegration
 import com.example.integrations.YouTubeSetupWizardState
+import com.example.repos.EvaluatedRepository
+import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
+import com.example.termux.AutoSetupState
+import com.example.termux.ManagedTermuxDependency
+import com.example.termux.TermuxCommandResult
+import com.example.termux.TermuxEnvironmentStatus
 
 enum class MayaHubTab(val label: String, val icon: ImageVector) {
     BRAIN("Brain", Icons.Rounded.Hub),
     APIS("APIs", Icons.Rounded.Api),
+    TERMUX("Termux", Icons.Rounded.Terminal),
+    REPOS("Repos", Icons.Rounded.Source),
     PERMS("Perms", Icons.Rounded.Security),
+    REPORTS("Reports", Icons.Rounded.Assessment),
     BUSINESS("Business", Icons.Rounded.BusinessCenter),
     CREATOR("Creator", Icons.Rounded.VideoLibrary),
     SKILLS("Skills", Icons.Rounded.AutoAwesome),
@@ -205,7 +219,41 @@ fun MayaHubScreen(
     onAddBusinessOpportunity: (String, String, String, Double, Double, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
     onDeleteBusinessOpportunity: (String) -> Unit = {},
     onAddBusinessAffiliate: (String, String, Double, String) -> Unit = { _, _, _, _ -> },
-    onDeleteBusinessAffiliate: (String) -> Unit = {}
+    onDeleteBusinessAffiliate: (String) -> Unit = {},
+    // Ecosystem Upgrade parameters (safe defaults)
+    termuxStatus: TermuxEnvironmentStatus = TermuxEnvironmentStatus(),
+    termuxHistory: List<TermuxCommandResult> = emptyList(),
+    termuxAutoSetupState: AutoSetupState = AutoSetupState(),
+    termuxDependencies: List<ManagedTermuxDependency> = emptyList(),
+    evaluatedRepos: List<EvaluatedRepository> = emptyList(),
+    selfUpgradePlans: List<SelfUpgradePlan> = emptyList(),
+    workspaceHealth: WorkspaceHealthSummary? = null,
+    dailyReport: String = "",
+    taskHistoryRecords: List<TaskHistoryRecord> = emptyList(),
+    historyQueryReply: String? = null,
+    onRefreshTermux: () -> Unit = {},
+    onInstallTermuxOfficial: (Boolean) -> Unit = {},
+    onGenerateTermuxScript: (List<String>) -> Unit = {},
+    onRunTermuxCommand: (String) -> Unit = {},
+    onRunTermuxAutoSetup: () -> Unit = {},
+    onResetTermuxAutoSetup: () -> Unit = {},
+    onOpenUnknownAppsSettings: () -> Unit = {},
+    onRequestRunCommandPermission: () -> Unit = {},
+    onLaunchTermuxApp: () -> Unit = {},
+    onCopyExternalAppsSnippet: () -> Unit = {},
+    onUpdateGitIdentity: (String, String) -> Unit = { _, _ -> },
+    onToggleIncludeApiAddon: (Boolean) -> Unit = {},
+    onRequestInstallDependency: (String) -> Unit = {},
+    onResetDependencyRetries: () -> Unit = {},
+    onInspectRepoUrl: (String) -> Unit = {},
+    onRequestRepoIntegration: (String) -> Unit = {},
+    onToggleRepoDisabled: (String) -> Unit = {},
+    onRemoveRepo: (String) -> Unit = {},
+    onCreateSelfUpgradePlan: (String) -> Unit = {},
+    onInitWorkspace: () -> Unit = {},
+    onRefreshTodayReport: () -> Unit = {},
+    onAskHistoryQuery: (String) -> Unit = {},
+    onClearTaskHistory: () -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
     val colors = MaterialTheme.colorScheme
@@ -335,6 +383,46 @@ fun MayaHubScreen(
                     onRestoreRemoved = onRestoreOptionalIntegrations,
                     onOpenOfficialGoogleUrl = onOpenOfficialGoogleUrl,
                     onSaveYouTubeCredentials = onSaveYouTubeCredentials
+                )
+                MayaHubTab.TERMUX -> TermuxHubTabContent(
+                    envStatus = termuxStatus,
+                    commandHistory = termuxHistory,
+                    autoSetupState = termuxAutoSetupState,
+                    dependencies = termuxDependencies,
+                    onRefreshStatus = onRefreshTermux,
+                    onInstallOfficial = onInstallTermuxOfficial,
+                    onGenerateSetupScript = onGenerateTermuxScript,
+                    onRunCommand = onRunTermuxCommand,
+                    onRunAutoSetup = onRunTermuxAutoSetup,
+                    onResetAutoSetup = onResetTermuxAutoSetup,
+                    onOpenUnknownAppsSettings = onOpenUnknownAppsSettings,
+                    onRequestRunCommandPermission = onRequestRunCommandPermission,
+                    onLaunchTermuxApp = onLaunchTermuxApp,
+                    onCopyExternalAppsSnippet = onCopyExternalAppsSnippet,
+                    onUpdateGitIdentity = onUpdateGitIdentity,
+                    onToggleIncludeApiAddon = onToggleIncludeApiAddon,
+                    onRequestInstallDependency = onRequestInstallDependency,
+                    onResetDependencyRetries = onResetDependencyRetries
+                )
+                MayaHubTab.REPOS -> RepoHubTabContent(
+                    repositories = evaluatedRepos,
+                    upgradePlans = selfUpgradePlans,
+                    isBusy = isBusy,
+                    onInspectRepoUrl = onInspectRepoUrl,
+                    onRequestIntegration = onRequestRepoIntegration,
+                    onToggleDisable = onToggleRepoDisabled,
+                    onRemoveRepo = onRemoveRepo,
+                    onCreateSelfUpgradePlan = onCreateSelfUpgradePlan
+                )
+                MayaHubTab.REPORTS -> TaskReportsTabContent(
+                    workspaceHealth = workspaceHealth,
+                    dailyReport = dailyReport,
+                    historyRecords = taskHistoryRecords,
+                    queryReply = historyQueryReply,
+                    onInitWorkspace = onInitWorkspace,
+                    onRefreshTodayReport = onRefreshTodayReport,
+                    onAskHistoryQuery = onAskHistoryQuery,
+                    onClearHistory = onClearTaskHistory
                 )
                 MayaHubTab.PERMS -> PermissionCenterTabContent(
                     requests = permissionRequests,

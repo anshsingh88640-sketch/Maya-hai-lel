@@ -14,8 +14,12 @@ import com.example.ai.GeminiRestClient
 import com.example.audio.EnrolledVoiceProfile
 import com.example.audio.VoiceLockManager
 import com.example.data.MayaSettingsData
+import com.example.data.MayaWorkspaceManager
 import com.example.data.SafBackupManager
 import com.example.data.SecurePreferencesRepository
+import com.example.data.TaskHistoryAndReportsStore
+import com.example.data.TaskHistoryRecord
+import com.example.data.WorkspaceHealthSummary
 import com.example.db.ExpenseEntity
 import com.example.db.ImportantVaultEntity
 import com.example.db.IndexedDocumentEntity
@@ -54,8 +58,19 @@ import com.example.engines.YouTubeCreatorPipeline
 import com.example.integrations.ApiIntegrationManager
 import com.example.integrations.ManagedIntegration
 import com.example.integrations.YouTubeSetupWizardState
+import com.example.repos.EvaluatedRepository
+import com.example.repos.RepositoryHubManager
+import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
 import com.example.security.UniversalPermissionCenter
+import com.example.termux.AutoSetupState
+import com.example.termux.ManagedTermuxDependency
+import com.example.termux.TermuxAutoSetupManager
+import com.example.termux.TermuxBridge
+import com.example.termux.TermuxCommandResult
+import com.example.termux.TermuxDependencyManager
+import com.example.termux.TermuxEnvironmentStatus
+import com.example.termux.TermuxInstallerEngine
 import com.example.model.MayaLiveSnapshot
 import com.example.model.MayaPersona
 import com.example.model.MayaRuntimeBus
@@ -132,8 +147,22 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val creatorPipeline = YouTubeCreatorPipeline(appContext)
     val businessCenter = BusinessCommandCenter(appContext)
     val integrationManager = ApiIntegrationManager(appContext, prefsRepo)
+    val workspaceManager = MayaWorkspaceManager(appContext)
+    val taskHistoryStore = TaskHistoryAndReportsStore(appContext, workspaceManager)
+    val termuxBridge = TermuxBridge(appContext, workspaceManager)
+    val termuxInstaller = TermuxInstallerEngine(appContext, workspaceManager)
+    val termuxDependencyManager = TermuxDependencyManager(appContext, termuxBridge)
+    val termuxAutoSetupManager = TermuxAutoSetupManager(
+        context = appContext,
+        workspace = workspaceManager,
+        termuxBridge = termuxBridge,
+        installer = termuxInstaller,
+        dependencyManager = termuxDependencyManager,
+        taskHistoryStore = taskHistoryStore
+    )
+    val repoHubManager = RepositoryHubManager(appContext, workspaceManager, taskHistoryStore)
     val phoneAutomation = PhoneAutomationCoordinator(appContext)
-    val masterBrain = MasterBrainSupervisor(apiRouterManager, memoryRepo, creatorEngine, phoneAutomation)
+    val masterBrain = MasterBrainSupervisor(apiRouterManager, memoryRepo, creatorEngine, phoneAutomation, taskHistoryStore)
     private val schedulerEngine = SchedulerFocusEngine(appContext)
     private val geminiRestClient = GeminiRestClient(
         prefsRepo = prefsRepo,
@@ -216,6 +245,20 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val businessProducts: StateFlow<List<DigitalProductItem>> = businessCenter.products
     val businessOpportunities: StateFlow<List<BusinessOpportunityItem>> = businessCenter.opportunities
     val businessAffiliates: StateFlow<List<AffiliateResearchItem>> = businessCenter.affiliates
+    val termuxStatus: StateFlow<TermuxEnvironmentStatus> = termuxBridge.status
+    val termuxHistory: StateFlow<List<TermuxCommandResult>> = termuxBridge.commandHistory
+    val termuxAutoSetupState: StateFlow<AutoSetupState> = termuxAutoSetupManager.state
+    val termuxDependencies: StateFlow<List<ManagedTermuxDependency>> = termuxDependencyManager.dependencies
+    val evaluatedRepos: StateFlow<List<EvaluatedRepository>> = repoHubManager.repositories
+    val selfUpgradePlans: StateFlow<List<SelfUpgradePlan>> = repoHubManager.upgradePlans
+    val taskHistoryRecords: StateFlow<List<TaskHistoryRecord>> = taskHistoryStore.records
+    val latestDailyReport: StateFlow<String> = taskHistoryStore.latestDailyReport
+
+    private val _workspaceHealth = MutableStateFlow<WorkspaceHealthSummary?>(null)
+    val workspaceHealth: StateFlow<WorkspaceHealthSummary?> = _workspaceHealth.asStateFlow()
+
+    private val _historyQueryReply = MutableStateFlow<String?>(null)
+    val historyQueryReply: StateFlow<String?> = _historyQueryReply.asStateFlow()
 
     private val _uiState = MutableStateFlow(MayaUiControlState())
     val uiState: StateFlow<MayaUiControlState> = _uiState.asStateFlow()
@@ -1563,5 +1606,145 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     fun buildCurrentMoneyLedger(expenses: List<ExpenseEntity>): MoneyLedgerSnapshot {
         val totalExpenses = expenses.sumOf { it.amount }
         return businessCenter.buildMoneyLedger(totalExpenses)
+    }
+
+    // ==================== WORKSPACE, TERMUX, REPOSITORY HUB & DAILY REPORTS ====================
+
+    fun initializeMayaWorkspace() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val summary = workspaceManager.initializeWorkspace()
+            _workspaceHealth.value = summary
+            _uiState.update {
+                it.copy(hubStatusBanner = "Workspace ready (${summary.createdFolderCount}/${summary.totalFolderCount} folders).")
+            }
+        }
+    }
+
+    fun refreshTermuxStatus() {
+        val st = termuxBridge.refreshEnvironmentStatus()
+        _uiState.update { it.copy(hubStatusBanner = st.guidanceNote) }
+    }
+
+    fun openTermuxInstall(installApiAddon: Boolean) {
+        val opened = termuxBridge.openOfficialInstallPage(installApiAddon)
+        if (!opened) _uiState.update { it.copy(hubStatusBanner = "Could not open official Termux releases page.") }
+    }
+
+    fun generateTermuxSetupScript(packages: List<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = termuxBridge.generateAndSaveSetupScript(packages)
+            res.onSuccess { path ->
+                _uiState.update { it.copy(hubStatusBanner = "Saved selective Termux script to $path") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(hubStatusBanner = "Script save failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun runTermuxCommand(rawCommand: String) {
+        val res = termuxBridge.requestCommandExecution(rawCommand)
+        _uiState.update { it.copy(hubStatusBanner = "[${res.status}] ${res.stdout.ifBlank { res.stderr }}") }
+    }
+
+    fun runOneClickTermuxSetup() {
+        viewModelScope.launch {
+            termuxAutoSetupManager.runOneClickSetup()
+            _uiState.update { it.copy(hubStatusBanner = termuxAutoSetupManager.state.value.statusHeadline) }
+        }
+    }
+
+    fun resetTermuxAutoSetup() {
+        termuxAutoSetupManager.resetSetupWizard()
+        _uiState.update { it.copy(hubStatusBanner = "Termux auto-setup wizard reset.") }
+    }
+
+    fun onTermuxPackageChanged(pkgName: String? = null) {
+        viewModelScope.launch {
+            termuxAutoSetupManager.onPackageEnvironmentChanged(pkgName)
+        }
+    }
+
+    fun openInstallUnknownAppsSettings() {
+        if (!termuxBridge.openInstallUnknownAppsSettings()) {
+            _uiState.update { it.copy(hubStatusBanner = "Open Settings → Apps → Special app access → Install unknown apps.") }
+        }
+    }
+
+    fun launchTermuxApp() {
+        if (!termuxBridge.launchTermuxApp()) {
+            _uiState.update { it.copy(hubStatusBanner = "Termux is not installed yet.") }
+        }
+    }
+
+    fun copyTermuxExternalAppsSnippet() {
+        val ok = termuxAutoSetupManager.copyEnableExternalAppsSnippet()
+        _uiState.update {
+            it.copy(
+                hubStatusBanner = if (ok) {
+                    "Copied allow-external-apps snippet! Paste it inside Termux and press Enter."
+                } else {
+                    "Could not copy snippet to clipboard."
+                }
+            )
+        }
+    }
+
+    fun updateTermuxGitIdentity(name: String, email: String) {
+        termuxAutoSetupManager.updateGitIdentity(name, email)
+        _uiState.update { it.copy(hubStatusBanner = "Saved sanitized Git identity locally for Termux setup.") }
+    }
+
+    fun setIncludeTermuxApiAddon(include: Boolean) {
+        termuxAutoSetupManager.setIncludeTermuxApiAddon(include)
+    }
+
+    fun requestInstallTermuxDependency(pkgName: String) {
+        val msg = termuxDependencyManager.requestInstallDependency(pkgName)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun resetTermuxDependencyRetries() {
+        termuxDependencyManager.resetRetryCounters()
+        _uiState.update { it.copy(hubStatusBanner = "Reset Termux dependency retry counters.") }
+    }
+
+    fun inspectGitHubRepo(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Inspecting GitHub repository metadata…") }
+            val res = repoHubManager.inspectGitHubRepository(url)
+            res.onSuccess { repo ->
+                _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Evaluated ${repo.fullName} → ${repo.targetRuntime.label}") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Inspection failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun requestRepoIntegration(repoId: String) {
+        val msg = repoHubManager.requestRepositoryIntegration(repoId)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun toggleRepoDisabled(repoId: String) = repoHubManager.toggleRepoDisabled(repoId)
+    fun removeRepo(repoId: String) = repoHubManager.removeRepo(repoId)
+
+    fun createSelfUpgradePlan(feature: String) {
+        val plan = repoHubManager.createSelfUpgradeWorkflowPlan(feature)
+        _uiState.update { it.copy(hubStatusBanner = "Created branch plan ${plan.featureBranch} — approval queued in Perms.") }
+    }
+
+    fun refreshTodayReport() {
+        taskHistoryStore.refreshTodayReport(saveToDisk = true)
+        _uiState.update { it.copy(hubStatusBanner = "Today's report refreshed & saved to Maya/Brain/Daily_Reports/.") }
+    }
+
+    fun askHistoryQuery(query: String) {
+        _historyQueryReply.value = taskHistoryStore.answerHistoryQuery(query, masterBrain.currentlyActiveAgentNames())
+    }
+
+    fun clearTaskHistory() {
+        taskHistoryStore.clearHistory()
+        _historyQueryReply.value = null
+        _uiState.update { it.copy(hubStatusBanner = "Task history cleared.") }
     }
 }

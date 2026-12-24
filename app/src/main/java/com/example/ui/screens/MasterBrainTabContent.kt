@@ -56,7 +56,7 @@ fun MasterBrainTabContent(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            "Breaks complex goals across 14 specialized agents. Sensitive or external actions always pause in Permission Center for your approval.",
+            "Breaks complex goals across 15 specialized agents with bounded concurrency (max 3 parallel independent agents). Sensitive or external actions pause in Permission Center.",
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant
         )
@@ -64,7 +64,7 @@ fun MasterBrainTabContent(
         OutlinedTextField(
             value = goalInput,
             onValueChange = { goalInput = it },
-            label = { Text("Give Maya a goal (e.g., YouTube plan, client proposal, ROI)") },
+            label = { Text("Give Maya a goal (e.g., YouTube plan, Kotlin upgrade, API audit)") },
             minLines = 2,
             maxLines = 4,
             modifier = Modifier.fillMaxWidth().testTag("brain_goal_input")
@@ -96,7 +96,7 @@ fun MasterBrainTabContent(
 
     if (activeRun != null) {
         HubSectionCard {
-            Text("Active Execution Plan", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+            Text("Active Execution Plan • ${activeRun.executionMode}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
             Text(activeRun.goal, style = MaterialTheme.typography.bodySmall, color = colors.primary)
             Text("Route: ${activeRun.intentSummary}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             if (activeRun.completedReport.isNotBlank()) {
@@ -143,7 +143,7 @@ fun MasterBrainTabContent(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Text(step.title, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                        Text("${step.title} • ${step.providerUsed} • ${step.durationMs}ms", style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
                         if (step.outputSummary.isNotBlank()) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(step.outputSummary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -155,7 +155,7 @@ fun MasterBrainTabContent(
     }
 
     HubSectionCard {
-        Text("Specialized Agents (14)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+        Text("Specialized Agents (${SpecializedAgent.entries.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
         Spacer(modifier = Modifier.height(6.dp))
         SpecializedAgent.entries.forEach { agent ->
             val st = agentStatuses[agent] ?: "Ready"

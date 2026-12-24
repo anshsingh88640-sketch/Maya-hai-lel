@@ -15,23 +15,24 @@ import org.junit.Test
 class MayaAutonomousPartnerUnitTest {
 
     @Test
-    fun masterBrain_containsAllFourteenSpecializedAgents() {
-        assertEquals(14, SpecializedAgent.entries.size)
+    fun masterBrain_containsAllFifteenSpecializedAgents() {
+        assertEquals(15, SpecializedAgent.entries.size)
         val names = SpecializedAgent.entries.map { it.displayName }.toSet()
+        assertTrue("Master Supervisor Agent" in names)
+        assertTrue("Task Planner Agent" in names)
         assertTrue("Research Agent" in names)
-        assertTrue("Business Agent" in names)
-        assertTrue("Creator Agent" in names)
-        assertTrue("Coding Agent" in names)
+        assertTrue("Coding Architect Agent" in names)
+        assertTrue("Coding Developer Agent" in names)
+        assertTrue("Code Review Agent" in names)
+        assertTrue("Testing & Debugging Agent" in names)
+        assertTrue("Security Agent" in names)
+        assertTrue("Android Automation Agent" in names)
+        assertTrue("YouTube Strategy Agent" in names)
+        assertTrue("Script & Content Agent" in names)
+        assertTrue("Video Workflow Agent" in names)
         assertTrue("API Discovery Agent" in names)
         assertTrue("API Integration Agent" in names)
-        assertTrue("Device Control Agent" in names)
-        assertTrue("Memory Agent" in names)
-        assertTrue("Emotional Intelligence Agent" in names)
-        assertTrue("Document Intelligence Agent" in names)
-        assertTrue("Finance Agent" in names)
-        assertTrue("Learning Agent" in names)
-        assertTrue("Security Agent" in names)
-        assertTrue("Workflow Automation Agent" in names)
+        assertTrue("Memory & Documentation Agent" in names)
     }
 
     @Test

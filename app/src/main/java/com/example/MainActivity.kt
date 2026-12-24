@@ -2,7 +2,10 @@ package com.example
 
 import android.Manifest
 import android.app.role.RoleManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MayaViewModel by viewModels()
     private var resumeTickState = mutableIntStateOf(0)
+    private var packageInstallReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -66,6 +70,7 @@ class MainActivity : ComponentActivity() {
         }
 
         viewModel.bootAssistantFromUserLaunch()
+        registerTermuxInstallReceiver()
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -96,6 +101,21 @@ class MainActivity : ComponentActivity() {
                 val businessAffiliates by viewModel.businessAffiliates.collectAsStateWithLifecycle()
                 val moneyLedger = remember(recentExpenses, businessClients, businessProducts, businessOpportunities, businessAffiliates) {
                     viewModel.buildCurrentMoneyLedger(recentExpenses)
+                }
+                val termuxStatus by viewModel.termuxStatus.collectAsStateWithLifecycle()
+                val termuxHistory by viewModel.termuxHistory.collectAsStateWithLifecycle()
+                val termuxAutoSetupState by viewModel.termuxAutoSetupState.collectAsStateWithLifecycle()
+                val termuxDependencies by viewModel.termuxDependencies.collectAsStateWithLifecycle()
+                val evaluatedRepos by viewModel.evaluatedRepos.collectAsStateWithLifecycle()
+                val selfUpgradePlans by viewModel.selfUpgradePlans.collectAsStateWithLifecycle()
+                val workspaceHealth by viewModel.workspaceHealth.collectAsStateWithLifecycle()
+                val latestDailyReport by viewModel.latestDailyReport.collectAsStateWithLifecycle()
+                val taskHistoryRecords by viewModel.taskHistoryRecords.collectAsStateWithLifecycle()
+                val historyQueryReply by viewModel.historyQueryReply.collectAsStateWithLifecycle()
+                LaunchedEffect(uiState.showMayaHub) {
+                    if (uiState.showMayaHub && workspaceHealth == null) {
+                        viewModel.initializeMayaWorkspace()
+                    }
                 }
 
                 var permRefreshTick by remember { mutableIntStateOf(0) }
@@ -133,6 +153,15 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) {
                     permRefreshTick++
+                    viewModel.onTermuxPackageChanged()
+                }
+
+                val runCommandPermLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) {
+                    permRefreshTick++
+                    viewModel.refreshTermuxStatus()
+                    viewModel.onTermuxPackageChanged()
                 }
 
                 val pickStudyPhotosLauncher = rememberLauncherForActivityResult(
@@ -381,7 +410,46 @@ class MainActivity : ComponentActivity() {
                             onAddBusinessOpportunity = viewModel::addBusinessOpportunity,
                             onDeleteBusinessOpportunity = viewModel::deleteBusinessOpportunity,
                             onAddBusinessAffiliate = viewModel::addBusinessAffiliate,
-                            onDeleteBusinessAffiliate = viewModel::deleteBusinessAffiliate
+                            onDeleteBusinessAffiliate = viewModel::deleteBusinessAffiliate,
+                            termuxStatus = termuxStatus,
+                            termuxHistory = termuxHistory,
+                            termuxAutoSetupState = termuxAutoSetupState,
+                            termuxDependencies = termuxDependencies,
+                            evaluatedRepos = evaluatedRepos,
+                            selfUpgradePlans = selfUpgradePlans,
+                            workspaceHealth = workspaceHealth,
+                            dailyReport = latestDailyReport,
+                            taskHistoryRecords = taskHistoryRecords,
+                            historyQueryReply = historyQueryReply,
+                            onRefreshTermux = viewModel::refreshTermuxStatus,
+                            onInstallTermuxOfficial = viewModel::openTermuxInstall,
+                            onGenerateTermuxScript = viewModel::generateTermuxSetupScript,
+                            onRunTermuxCommand = viewModel::runTermuxCommand,
+                            onRunTermuxAutoSetup = viewModel::runOneClickTermuxSetup,
+                            onResetTermuxAutoSetup = viewModel::resetTermuxAutoSetup,
+                            onOpenUnknownAppsSettings = viewModel::openInstallUnknownAppsSettings,
+                            onRequestRunCommandPermission = {
+                                runCatching {
+                                    runCommandPermLauncher.launch(com.example.termux.TermuxBridge.PERM_RUN_COMMAND)
+                                }.onFailure {
+                                    viewModel.copyTermuxExternalAppsSnippet()
+                                }
+                            },
+                            onLaunchTermuxApp = viewModel::launchTermuxApp,
+                            onCopyExternalAppsSnippet = viewModel::copyTermuxExternalAppsSnippet,
+                            onUpdateGitIdentity = viewModel::updateTermuxGitIdentity,
+                            onToggleIncludeApiAddon = viewModel::setIncludeTermuxApiAddon,
+                            onRequestInstallDependency = viewModel::requestInstallTermuxDependency,
+                            onResetDependencyRetries = viewModel::resetTermuxDependencyRetries,
+                            onInspectRepoUrl = viewModel::inspectGitHubRepo,
+                            onRequestRepoIntegration = viewModel::requestRepoIntegration,
+                            onToggleRepoDisabled = viewModel::toggleRepoDisabled,
+                            onRemoveRepo = viewModel::removeRepo,
+                            onCreateSelfUpgradePlan = viewModel::createSelfUpgradePlan,
+                            onInitWorkspace = viewModel::initializeMayaWorkspace,
+                            onRefreshTodayReport = viewModel::refreshTodayReport,
+                            onAskHistoryQuery = viewModel::askHistoryQuery,
+                            onClearTaskHistory = viewModel::clearTaskHistory
                         )
                     }
 
@@ -498,6 +566,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTickState.intValue++
+        viewModel.onTermuxPackageChanged()
         if (!com.example.data.SecurePreferencesRepository(applicationContext).isManuallyKilledSync()) {
             viewModel.hideFloatingOverlay()
             MayaAssistantService.dispatchAction(
@@ -506,6 +575,37 @@ class MainActivity : ComponentActivity() {
                 "foreground"
             )
             MayaEdgeOverlayService.startIfEnabled(this)
+        }
+    }
+
+    override fun onDestroy() {
+        packageInstallReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+            packageInstallReceiver = null
+        }
+        super.onDestroy()
+    }
+
+    private fun registerTermuxInstallReceiver() {
+        if (packageInstallReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val pkg = intent?.data?.schemeSpecificPart ?: return
+                if (pkg == com.example.termux.TermuxBridge.TERMUX_PACKAGE ||
+                    pkg == com.example.termux.TermuxBridge.TERMUX_API_PACKAGE
+                ) {
+                    viewModel.onTermuxPackageChanged(pkg)
+                }
+            }
+        }
+        packageInstallReceiver = receiver
+        runCatching {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
     }
 

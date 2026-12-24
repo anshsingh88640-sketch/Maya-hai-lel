@@ -2,46 +2,56 @@ package com.example.brain
 
 import com.example.ai.AiTaskProfile
 import com.example.ai.ApiRouterManager
-import com.example.ai.MoodEngine
 import com.example.ai.NaturalLanguageHumanizer
 import com.example.ai.RouterRequest
+import com.example.data.TaskHistoryAndReportsStore
+import com.example.data.TaskHistoryRecord
 import com.example.db.MayaMemoryRepository
 import com.example.engines.AgentSkillsRegistry
 import com.example.engines.CreatorDeliverableType
 import com.example.engines.CreatorWorkspaceEngine
 import com.example.engines.PhoneAutomationCoordinator
-import com.example.model.MayaPersona
 import com.example.security.ActionRiskTier
 import com.example.security.UniversalPermissionCenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Exact 15 specialized roles for Maya's Multi-Agent Master Brain ecosystem.
+ */
 enum class SpecializedAgent(
     val displayName: String,
     val specialty: String,
-    val defaultRiskTier: ActionRiskTier
+    val defaultRiskTier: ActionRiskTier,
+    val canRunConcurrently: Boolean
 ) {
-    RESEARCH("Research Agent", "Market research, facts, comparisons & verification", ActionRiskTier.INTERNAL_SAFE),
-    BUSINESS("Business Agent", "Freelancing CRM, digital products, opportunities & ROI", ActionRiskTier.INTERNAL_SAFE),
-    CREATOR("Creator Agent", "YouTube niches, scripts, hooks, SEO & creator pipeline", ActionRiskTier.INTERNAL_SAFE),
-    CODING("Coding Agent", "Architecture, Kotlin/Python review, safe patches", ActionRiskTier.INTERNAL_SAFE),
-    API_DISCOVERY("API Discovery Agent", "Free & no-key public API discovery & vetting", ActionRiskTier.INTERNAL_SAFE),
-    API_INTEGRATION("API Integration Agent", "Authorized setup, health checks & fallback routing", ActionRiskTier.SENSITIVE),
-    DEVICE_CONTROL("Device Control Agent", "Android intents, apps, accessibility & system shortcuts", ActionRiskTier.SENSITIVE),
-    MEMORY("Memory Agent", "Short/long-term structured recall & redacted context", ActionRiskTier.INTERNAL_SAFE),
-    EMOTIONAL_INTELLIGENCE("Emotional Intelligence Agent", "Hindi/English/Hinglish empathy & tone adaptation", ActionRiskTier.INTERNAL_SAFE),
-    DOCUMENT_INTELLIGENCE("Document Intelligence Agent", "PDF extraction, summaries & local document Q&A", ActionRiskTier.INTERNAL_SAFE),
-    FINANCE("Finance Agent", "Revenue vs estimated tracking, expenses & reports", ActionRiskTier.INTERNAL_SAFE),
-    LEARNING("Learning Agent", "Skill discovery, doc analysis & sandbox validation", ActionRiskTier.INTERNAL_SAFE),
-    SECURITY("Security Agent", "Permission checks, secret redaction & approval audits", ActionRiskTier.SENSITIVE),
-    WORKFLOW_AUTOMATION("Workflow Automation Agent", "Multi-step task chaining & scheduled routines", ActionRiskTier.EXTERNAL)
+    MASTER_SUPERVISOR("Master Supervisor Agent", "Coordinates tasks, validation & honest reporting", ActionRiskTier.INTERNAL_SAFE, false),
+    TASK_PLANNER("Task Planner Agent", "Converts goals into structured dependency plans", ActionRiskTier.INTERNAL_SAFE, false),
+    RESEARCH("Research Agent", "Market research, facts, comparisons & verification", ActionRiskTier.INTERNAL_SAFE, true),
+    CODING_ARCHITECT("Coding Architect Agent", "System architecture & modular Android/Python design", ActionRiskTier.INTERNAL_SAFE, true),
+    CODING_DEVELOPER("Coding Developer Agent", "Scoped Kotlin/Python implementation on branches", ActionRiskTier.INTERNAL_SAFE, false),
+    CODE_REVIEW("Code Review Agent", "Diff review, bug detection & duplication checks", ActionRiskTier.INTERNAL_SAFE, false),
+    TESTING_DEBUGGING("Testing & Debugging Agent", "Unit test planning, error triage & bounded repair", ActionRiskTier.INTERNAL_SAFE, false),
+    SECURITY("Security Agent", "Permission tiers, secret redaction & approval audits", ActionRiskTier.SENSITIVE, false),
+    ANDROID_AUTOMATION("Android Automation Agent", "Intents, apps, accessibility & system shortcuts", ActionRiskTier.SENSITIVE, false),
+    YOUTUBE_STRATEGY("YouTube Strategy Agent", "Niches, competitors, trends & content calendar", ActionRiskTier.INTERNAL_SAFE, true),
+    SCRIPT_CONTENT("Script & Content Agent", "Hooks, scripts, titles, SEO & descriptions", ActionRiskTier.INTERNAL_SAFE, true),
+    VIDEO_WORKFLOW("Video Workflow Agent", "Media pipeline, RAM/thermal check & offload advice", ActionRiskTier.INTERNAL_SAFE, true),
+    API_DISCOVERY("API Discovery Agent", "Free/no-key public API discovery & vetting", ActionRiskTier.INTERNAL_SAFE, true),
+    API_INTEGRATION("API Integration Agent", "Authorized setup, health checks & fallback routing", ActionRiskTier.SENSITIVE, false),
+    MEMORY_DOCUMENTATION("Memory & Documentation Agent", "Structured recall, PDFs, reports & backups", ActionRiskTier.INTERNAL_SAFE, true)
 }
 
 enum class AgentTaskStatus(val label: String) {
@@ -58,8 +68,11 @@ data class AgentTaskStep(
     val agent: SpecializedAgent,
     val title: String,
     val riskTier: ActionRiskTier,
+    val dependsOnPrevious: Boolean = false,
     val status: AgentTaskStatus = AgentTaskStatus.QUEUED,
     val outputSummary: String = "",
+    val providerUsed: String = "Local",
+    val durationMs: Long = 0L,
     val retryCount: Int = 0
 )
 
@@ -67,6 +80,7 @@ data class MasterBrainRun(
     val runId: String = UUID.randomUUID().toString(),
     val goal: String,
     val intentSummary: String,
+    val executionMode: String = "SEQUENTIAL", // PARALLEL_BOUNDED / SEQUENTIAL
     val steps: List<AgentTaskStep>,
     val completedReport: String = "",
     val isRunning: Boolean = true,
@@ -75,21 +89,26 @@ data class MasterBrainRun(
 )
 
 /**
- * Central Master Brain Supervisor orchestrating all 14 specialized Maya AI agents.
+ * Orchestrated Multi-Agent Master Brain Supervisor (15 Specialized Roles).
  *
- * Design guarantees:
- * - Breaks goals into transparent, inspectable subtasks.
- * - Shares controlled, secret-redacted context via `MayaMemoryRepository`.
- * - Retries safe INTERNAL_SAFE failures once automatically; never auto-retries SENSITIVE/EXTERNAL actions.
- * - Routes every SENSITIVE / EXTERNAL action through `UniversalPermissionCenter`.
- * - Reports completed, awaiting-approval, and failed steps honestly.
+ * Concurrency & safety invariants:
+ * - Uses REAL bounded concurrency (`Semaphore(3)` + `async`/`awaitAll`) for independent research/planning steps.
+ * - Executes dependent steps (code -> review -> test -> security -> approval) strictly sequentially.
+ * - Reports honestly whether execution was `PARALLEL_BOUNDED` or `SEQUENTIAL` with per-step timing & provider.
+ * - Never auto-retries SENSITIVE or EXTERNAL actions; retries INTERNAL_SAFE failures at most once.
+ * - Persists every completed run into `TaskHistoryAndReportsStore` when attached.
  */
 class MasterBrainSupervisor(
     private val apiRouter: ApiRouterManager,
     private val memoryRepo: MayaMemoryRepository,
     private val creatorEngine: CreatorWorkspaceEngine,
-    private val phoneAutomation: PhoneAutomationCoordinator
+    private val phoneAutomation: PhoneAutomationCoordinator,
+    private val taskHistory: TaskHistoryAndReportsStore? = null
 ) {
+    companion object {
+        private const val MAX_CONCURRENT_AGENTS = 3
+    }
+
     private val _activeRun = MutableStateFlow<MasterBrainRun?>(null)
     val activeRun: StateFlow<MasterBrainRun?> = _activeRun.asStateFlow()
 
@@ -106,104 +125,116 @@ class MasterBrainSupervisor(
         val lower = clean.lowercase(Locale.ROOT)
         val steps = mutableListOf<AgentTaskStep>()
 
-        // Always pull safe memory context if relevant
-        if (lower.containsAny("remember", "memory", "history", "previous", "mera", "plan", "note", "project", "client")) {
+        // Independent parallel-safe agents
+        if (lower.containsAny("remember", "memory", "history", "previous", "doc", "pdf", "report", "note", "backup")) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.MEMORY,
-                title = "Recall controlled context from Memory",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.MEMORY_DOCUMENTATION,
+                title = "Recall controlled context & indexed docs",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
-        if (lower.containsAny("feel", "sad", "tired", "stress", "happy", "mood", "thak", "tension", "udaas")) {
+        if (lower.containsAny("youtube", "channel", "niche", "competitor", "trend", "calendar")) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.EMOTIONAL_INTELLIGENCE,
-                title = "Assess probable conversational tone (non-certainty)",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.YOUTUBE_STRATEGY,
+                title = "Analyze niche, trends & content plan",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
-        if (lower.containsAny("youtube", "video", "short", "script", "hook", "thumbnail", "channel", "seo")) {
+        if (lower.containsAny("script", "hook", "title", "seo", "description", "video idea", "short")) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.CREATOR,
-                title = "Generate creator plan, hooks & workflow outline",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.SCRIPT_CONTENT,
+                title = "Draft opening hooks, titles & script cues",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
-        if (lower.containsAny("business", "client", "freelanc", "lead", "proposal", "product", "ebook", "affiliate", "roi", "startup")) {
+        if (lower.containsAny("edit", "video", "subtitle", "thumbnail", "render", "ffmpeg", "voiceover")) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.BUSINESS,
-                title = "Draft structured business & validation plan",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.VIDEO_WORKFLOW,
+                title = "Plan media workflow & offload guidance",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
-        if (lower.containsAny("money", "expense", "revenue", "budget", "hisab", "invoice", "payment", "profit", "income")) {
-            steps += AgentTaskStep(
-                agent = SpecializedAgent.FINANCE,
-                title = "Compile honest actual vs estimated financial summary",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
-            )
-        }
-        if (lower.containsAny("code", "kotlin", "android", "bug", "error", "gradle", "refactor", "architecture", "python")) {
-            steps += AgentTaskStep(
-                agent = SpecializedAgent.CODING,
-                title = "Analyze technical approach & safe code guidance",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
-            )
-        }
-        if (lower.containsAny("api", "discover", "free api", "weather", "open-meteo", "integration")) {
+        if (lower.containsAny("api", "discover", "free api", "weather", "open-meteo")) {
             steps += AgentTaskStep(
                 agent = SpecializedAgent.API_DISCOVERY,
-                title = "Identify vetted free / no-key APIs for this goal",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                title = "Discover vetted free/no-key public APIs",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
-        if (lower.containsAny("connect youtube", "oauth", "authorize", "register api", "setup api", "connect api")) {
+        if (lower.containsAny("research", "business", "market", "client", "roi", "affiliate", "product", "explain")) {
+            steps += AgentTaskStep(
+                agent = SpecializedAgent.RESEARCH,
+                title = "Research facts, trade-offs & next steps",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
+            )
+        }
+
+        // Dependent sequential coding pipeline
+        if (lower.containsAny("code", "kotlin", "android", "bug", "error", "gradle", "feature", "agent", "python", "upgrade")) {
+            steps += AgentTaskStep(
+                agent = SpecializedAgent.CODING_ARCHITECT,
+                title = "Design minimal architecture & module boundaries",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
+            )
+            steps += AgentTaskStep(
+                agent = SpecializedAgent.CODING_DEVELOPER,
+                title = "Outline feature-branch implementation plan",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = true
+            )
+            steps += AgentTaskStep(
+                agent = SpecializedAgent.CODE_REVIEW,
+                title = "Review for duplicates, leaks & edge cases",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = true
+            )
+            steps += AgentTaskStep(
+                agent = SpecializedAgent.TESTING_DEBUGGING,
+                title = "List required unit tests & verification steps",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = true
+            )
+        }
+
+        // Approval-gated sensitive/external steps
+        if (lower.containsAny("connect youtube", "oauth", "authorize", "setup api", "connect api")) {
             steps += AgentTaskStep(
                 agent = SpecializedAgent.API_INTEGRATION,
-                title = "Request approval before account/API authorization",
-                riskTier = ActionRiskTier.SENSITIVE
+                title = "Request approval before API / account setup",
+                riskTier = ActionRiskTier.SENSITIVE,
+                dependsOnPrevious = true
             )
         }
-        if (lower.containsAny("pdf", "doc", "document", "article", "summarize", "file")) {
+        if (lower.containsAny("open ", "launch ", "whatsapp", "settings", "alarm", "termux", "install")) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.DOCUMENT_INTELLIGENCE,
-                title = "Inspect indexed documents & local knowledge",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.ANDROID_AUTOMATION,
+                title = "Check Android automation & approval requirement",
+                riskTier = ActionRiskTier.SENSITIVE,
+                dependsOnPrevious = true
             )
         }
-        if (lower.containsAny("skill", "learn", "tutorial", "sandbox", "study", "workflow")) {
-            steps += AgentTaskStep(
-                agent = SpecializedAgent.LEARNING,
-                title = "Validate reusable local skills & learning steps",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
-            )
-        }
-        if (lower.containsAny("security", "permission", "audit", "privacy", "secret", "safe")) {
+        if (lower.containsAny("security", "permission", "audit", "privacy", "secret", "publish", "send ", "delete ", "upload")) {
             steps += AgentTaskStep(
                 agent = SpecializedAgent.SECURITY,
-                title = "Verify approval tier & privacy guardrails",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
-            )
-        }
-        if (lower.containsAny("open ", "launch ", "whatsapp", "settings", "alarm", "reminder")) {
-            steps += AgentTaskStep(
-                agent = SpecializedAgent.DEVICE_CONTROL,
-                title = "Check Android device automation capability",
-                riskTier = ActionRiskTier.SENSITIVE
-            )
-        }
-        if (lower.containsAny("send ", "publish", "upload", "post ", "email", "message", "call ", "delete ", "pay ")) {
-            steps += AgentTaskStep(
-                agent = SpecializedAgent.WORKFLOW_AUTOMATION,
-                title = "Gate external action behind explicit approval",
-                riskTier = ActionRiskTier.EXTERNAL
+                title = "Verify approval policy & secret safety",
+                riskTier = if (lower.containsAny("publish", "send ", "delete ", "upload")) ActionRiskTier.EXTERNAL else ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = true
             )
         }
 
         if (steps.isEmpty()) {
             steps += AgentTaskStep(
-                agent = SpecializedAgent.RESEARCH,
-                title = "Research & synthesize clear action plan",
-                riskTier = ActionRiskTier.INTERNAL_SAFE
+                agent = SpecializedAgent.TASK_PLANNER,
+                title = "Break down goal into clear actionable steps",
+                riskTier = ActionRiskTier.INTERNAL_SAFE,
+                dependsOnPrevious = false
             )
         }
 
@@ -214,114 +245,133 @@ class MasterBrainSupervisor(
     suspend fun executeGoal(goal: String): MasterBrainRun = withContext(Dispatchers.IO) {
         val cleanGoal = goal.trim()
         val startEpoch = UniversalPermissionCenter.stopAllEpoch.value
+        val runStarted = System.currentTimeMillis()
         val (intent, initialSteps) = decomposeGoal(cleanGoal)
+
+        val independentSteps = initialSteps.filter { !it.dependsOnPrevious && it.agent.canRunConcurrently && !UniversalPermissionCenter.requiresExplicitApproval(it.riskTier) }
+        val mode = if (independentSteps.size >= 2) "PARALLEL_BOUNDED" else "SEQUENTIAL"
+
         var run = MasterBrainRun(
             goal = cleanGoal,
             intentSummary = intent,
+            executionMode = mode,
             steps = initialSteps,
-            isRunning = true
+            isRunning = true,
+            startedAtMs = runStarted
         )
         _activeRun.value = run
+        setAgentStatus(SpecializedAgent.MASTER_SUPERVISOR, "Coordinating ($mode)")
 
         val sharedContext = buildSharedContext(cleanGoal)
-        val updatedSteps = initialSteps.toMutableList()
+        val resultMap = LinkedHashMap<String, AgentTaskStep>()
+        initialSteps.forEach { resultMap[it.stepId] = it }
 
-        for (i in updatedSteps.indices) {
+        // Wave 1: Real bounded concurrent execution for independent safe steps
+        if (independentSteps.isNotEmpty() && UniversalPermissionCenter.stopAllEpoch.value == startEpoch) {
+            val semaphore = Semaphore(MAX_CONCURRENT_AGENTS)
+            val completedWave = coroutineScope {
+                independentSteps.map { step ->
+                    async {
+                        semaphore.withPermit {
+                            if (UniversalPermissionCenter.stopAllEpoch.value != startEpoch) {
+                                step.copy(status = AgentTaskStatus.CANCELLED, outputSummary = "Cancelled by Stop-All switch.")
+                            } else {
+                                setAgentStatus(step.agent, "Working…")
+                                runSafeStepWithSingleRetry(step, cleanGoal, sharedContext)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            completedWave.forEach { done ->
+                resultMap[done.stepId] = done
+                setAgentStatus(done.agent, done.status.label)
+            }
+            run = run.copy(steps = initialSteps.map { resultMap[it.stepId] ?: it })
+            _activeRun.value = run
+        }
+
+        // Wave 2: Sequential execution for dependent or approval-gated steps
+        val sequentialSteps = initialSteps.filter { s -> independentSteps.none { it.stepId == s.stepId } }
+        for (step in sequentialSteps) {
             if (UniversalPermissionCenter.stopAllEpoch.value != startEpoch) {
-                for (j in i until updatedSteps.size) {
-                    updatedSteps[j] = updatedSteps[j].copy(
-                        status = AgentTaskStatus.CANCELLED,
-                        outputSummary = "Cancelled by Stop-All switch."
-                    )
-                }
-                break
+                val cancelled = step.copy(status = AgentTaskStatus.CANCELLED, outputSummary = "Cancelled by Stop-All switch.")
+                resultMap[step.stepId] = cancelled
+                setAgentStatus(step.agent, "Cancelled")
+                continue
             }
 
-            val step = updatedSteps[i]
-            updatedSteps[i] = step.copy(status = AgentTaskStatus.RUNNING)
-            setAgentStatus(step.agent, "Working…")
-            run = run.copy(steps = updatedSteps.toList())
-            _activeRun.value = run
-
-            // Explicit approval gate for SENSITIVE / EXTERNAL steps
             if (UniversalPermissionCenter.requiresExplicitApproval(step.riskTier)) {
                 val req = UniversalPermissionCenter.submitRequest(
                     agentName = step.agent.displayName,
                     title = step.title,
                     actionDescription = "Requested while handling goal: \"$cleanGoal\"",
-                    targetAppOrAccount = if (step.agent == SpecializedAgent.DEVICE_CONTROL) "Android System" else "External Service / Account",
-                    dataInvolved = "Task instructions only (no API keys or raw audio).",
-                    expectedConsequences = "Will run only after you explicitly tap Approve.",
+                    targetAppOrAccount = if (step.agent == SpecializedAgent.ANDROID_AUTOMATION) "Android System" else "External Account / Security",
+                    dataInvolved = "Task plan only (zero API keys or raw audio).",
+                    expectedConsequences = "Executes only after explicit user approval.",
                     isReversible = step.riskTier != ActionRiskTier.EXTERNAL,
                     riskTier = step.riskTier,
-                    onApprove = {
-                        "Approved by user for ${step.agent.displayName}. Open the dedicated tab to complete the guided step."
-                    },
-                    onDeny = {
-                        "Denied by user — ${step.agent.displayName} skipped this action."
-                    }
+                    onApprove = { "Approved for ${step.agent.displayName}." },
+                    onDeny = { "Declined by user — skipped." }
                 )
-                updatedSteps[i] = step.copy(
+                resultMap[step.stepId] = step.copy(
                     status = AgentTaskStatus.AWAITING_APPROVAL,
-                    outputSummary = "Queued in Permission Center (${req.riskTier.label}). Silence is never treated as approval."
+                    outputSummary = "Paused in Permission Center (${req.riskTier.label}). Silence never approves."
                 )
                 setAgentStatus(step.agent, "Awaiting Approval")
-                run = run.copy(steps = updatedSteps.toList())
-                _activeRun.value = run
-                continue
+            } else {
+                setAgentStatus(step.agent, "Working…")
+                val done = runSafeStepWithSingleRetry(step, cleanGoal, sharedContext)
+                resultMap[step.stepId] = done
+                setAgentStatus(done.agent, done.status.label)
             }
-
-            // Internal safe execution with 1 automatic retry
-            var attempt = 0
-            var done = false
-            while (attempt <= 1 && !done) {
-                try {
-                    val resultText = executeInternalSafeStep(step, cleanGoal, sharedContext)
-                    updatedSteps[i] = step.copy(
-                        status = AgentTaskStatus.COMPLETED,
-                        outputSummary = resultText,
-                        retryCount = attempt
-                    )
-                    setAgentStatus(step.agent, "Completed")
-                    done = true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Exception) {
-                    if (attempt >= 1) {
-                        updatedSteps[i] = step.copy(
-                            status = AgentTaskStatus.FAILED,
-                            outputSummary = "Incomplete: ${err.message ?: "Unexpected error"}",
-                            retryCount = attempt
-                        )
-                        setAgentStatus(step.agent, "Error")
-                    }
-                    attempt++
-                }
-            }
-            run = run.copy(steps = updatedSteps.toList())
+            run = run.copy(steps = initialSteps.map { resultMap[it.stepId] ?: it })
             _activeRun.value = run
         }
 
-        val completedCount = updatedSteps.count { it.status == AgentTaskStatus.COMPLETED }
-        val awaitingCount = updatedSteps.count { it.status == AgentTaskStatus.AWAITING_APPROVAL }
-        val failedCount = updatedSteps.count { it.status == AgentTaskStatus.FAILED }
-        val cancelledCount = updatedSteps.count { it.status == AgentTaskStatus.CANCELLED }
+        val finalSteps = initialSteps.map { resultMap[it.stepId] ?: it }
+        val completedCount = finalSteps.count { it.status == AgentTaskStatus.COMPLETED }
+        val awaitingCount = finalSteps.count { it.status == AgentTaskStatus.AWAITING_APPROVAL }
+        val failedCount = finalSteps.count { it.status == AgentTaskStatus.FAILED }
+        val cancelledCount = finalSteps.count { it.status == AgentTaskStatus.CANCELLED }
+        val finishedAt = System.currentTimeMillis()
+        val primaryProvider = finalSteps.map { it.providerUsed }.firstOrNull { it != "Local" } ?: "Local"
 
         val summary = buildString {
-            append("Completed $completedCount/${updatedSteps.size} steps")
-            if (awaitingCount > 0) append(" • $awaitingCount awaiting your approval")
-            if (failedCount > 0) append(" • $failedCount incomplete/failed")
+            append("$mode • ${finishedAt - runStarted}ms • Completed $completedCount/${finalSteps.size}")
+            if (awaitingCount > 0) append(" • $awaitingCount awaiting approval")
+            if (failedCount > 0) append(" • $failedCount failed")
             if (cancelledCount > 0) append(" • $cancelledCount cancelled")
         }
 
         val finalRun = run.copy(
-            steps = updatedSteps.toList(),
+            steps = finalSteps,
             completedReport = summary,
             isRunning = false,
-            finishedAtMs = System.currentTimeMillis()
+            finishedAtMs = finishedAt
         )
         _activeRun.value = finalRun
         _runHistory.update { (listOf(finalRun) + it).take(20) }
+        setAgentStatus(SpecializedAgent.MASTER_SUPERVISOR, "Ready")
+
+        taskHistory?.recordTask(
+            TaskHistoryRecord(
+                taskId = finalRun.runId,
+                userRequest = cleanGoal,
+                startedAtMs = runStarted,
+                completedAtMs = finishedAt,
+                assignedAgents = finalSteps.map { it.agent.displayName },
+                actionsSummary = summary,
+                providerUsed = primaryProvider,
+                executionMode = mode,
+                finalStatus = when {
+                    cancelledCount > 0 && completedCount == 0 -> "CANCELLED"
+                    failedCount > 0 -> "FAILED"
+                    awaitingCount > 0 -> "AWAITING_APPROVAL"
+                    else -> "COMPLETED"
+                }
+            )
+        )
         finalRun
     }
 
@@ -343,92 +393,118 @@ class MasterBrainSupervisor(
         _agentStatus.value = SpecializedAgent.entries.associateWith { "Ready" }
     }
 
+    fun currentlyActiveAgentNames(): List<String> =
+        _agentStatus.value.filterValues { it.contains("Working", true) || it.contains("Coordinating", true) }.keys.map { it.displayName }
+
+    private suspend fun runSafeStepWithSingleRetry(
+        step: AgentTaskStep,
+        goal: String,
+        sharedContext: String
+    ): AgentTaskStep {
+        val started = System.currentTimeMillis()
+        var attempt = 0
+        while (attempt <= 1) {
+            try {
+                val (text, provider) = executeInternalSafeStep(step, goal, sharedContext)
+                return step.copy(
+                    status = AgentTaskStatus.COMPLETED,
+                    outputSummary = text,
+                    providerUsed = provider,
+                    durationMs = System.currentTimeMillis() - started,
+                    retryCount = attempt
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                if (attempt >= 1) {
+                    return step.copy(
+                        status = AgentTaskStatus.FAILED,
+                        outputSummary = "Incomplete: ${err.message ?: "Unexpected error"}",
+                        durationMs = System.currentTimeMillis() - started,
+                        retryCount = attempt
+                    )
+                }
+                attempt++
+            }
+        }
+        return step.copy(status = AgentTaskStatus.FAILED, durationMs = System.currentTimeMillis() - started)
+    }
+
     private suspend fun buildSharedContext(goal: String): String {
-        val compressed = memoryRepo.compressRecentMemories(maxChars = 350)
+        val compressed = memoryRepo.compressRecentMemories(maxChars = 320)
         val matches = memoryRepo.semanticSearchMemories(goal, limit = 3)
-            .joinToString("; ") { "${it.category}: ${it.content.take(60)}" }
+            .joinToString("; ") { "${it.category}: ${it.content.take(55)}" }
         return buildString {
-            append("Recent memory: $compressed")
+            append("Memory: $compressed")
             if (matches.isNotBlank()) append(" | Relevant: $matches")
-        }.take(650)
+        }.take(600)
     }
 
     private suspend fun executeInternalSafeStep(
         step: AgentTaskStep,
         goal: String,
         sharedContext: String
-    ): String {
+    ): Pair<String, String> {
         return when (step.agent) {
-            SpecializedAgent.MEMORY -> {
+            SpecializedAgent.MEMORY_DOCUMENTATION -> {
                 val hits = memoryRepo.semanticSearchMemories(goal, limit = 4)
-                if (hits.isEmpty()) "No matching saved memories found yet."
-                else "Matched ${hits.size} entries: " + hits.joinToString(" | ") { it.content.take(50) }
+                val docs = memoryRepo.getIndexedDocumentsSnapshot(6)
+                "Memories matched: ${hits.size} • Indexed docs: ${docs.size}. " +
+                    hits.take(2).joinToString(" | ") { it.content.take(45) } to "Room Local"
             }
-            SpecializedAgent.EMOTIONAL_INTELLIGENCE -> {
-                val reading = MoodEngine.analyzeEmpathy(goal, MayaPersona.DOST)
-                "Probable tone: ${reading.probableState.label} (estimated, not certain). Guidance: ${reading.suggestedToneGuidance}"
-            }
-            SpecializedAgent.CREATOR -> {
+            SpecializedAgent.SCRIPT_CONTENT -> {
                 val out = creatorEngine.generate(goal, CreatorDeliverableType.HOOKS_TITLES)
-                "[${out.sourceLabel}] ${out.body.take(360)}"
+                out.body.take(300) to out.sourceLabel
             }
-            SpecializedAgent.FINANCE -> {
-                val (ym, items) = memoryRepo.getExpensesForCurrentMonth()
-                val total = items.sumOf { it.amount }
-                "Month $ym recorded expenses: ₹${String.format(Locale.US, "%.2f", total)} across ${items.size} entries. Estimated revenue is always kept separate from actual revenue."
+            SpecializedAgent.VIDEO_WORKFLOW -> {
+                "Heavy rendering is kept out of the Android main thread. Check RAM/thermal state in Health and offload FFmpeg/editing tasks to Termux or backend worker." to "Local Policy"
             }
-            SpecializedAgent.DOCUMENT_INTELLIGENCE -> {
-                val docs = memoryRepo.getIndexedDocumentsSnapshot(10)
-                if (docs.isEmpty()) "No local PDFs or articles indexed yet. Add one in the Docs tab."
-                else "Indexed ${docs.size} documents: " + docs.take(3).joinToString(", ") { it.title }
-            }
-            SpecializedAgent.LEARNING -> {
-                val available = AgentSkillsRegistry.defaultAvailableComponents()
-                val selected = AgentSkillsRegistry.selectForPrompt(goal, maxResults = 3)
-                if (selected.isEmpty()) {
-                    "All ${AgentSkillsRegistry.builtInSkills.size} local built-in skills ready for sandbox review."
-                } else {
-                    selected.joinToString(" | ") { spec ->
-                        val report = AgentSkillsRegistry.validateSkill(spec, available)
-                        "${spec.name} v${spec.version}: ${if (report.isValid) "Valid" else "Missing deps"}"
-                    }
-                }
+            SpecializedAgent.API_DISCOVERY -> {
+                "Vetted free/no-key APIs ready: Open-Meteo (weather), Wikimedia (facts), DuckDuckGo (lookup). Open APIs tab to run live checks." to "Discovery Catalog"
             }
             SpecializedAgent.SECURITY -> {
                 val pending = UniversalPermissionCenter.pendingCount()
-                "Shared approval gate active. Pending requests: $pending. Secret redaction enforced; raw audio never stored."
+                "Shared approval gate active ($pending pending). Plaintext secrets blocked from storage/logs." to "Local Guard"
             }
-            SpecializedAgent.API_DISCOVERY -> {
-                "Recommended vetted free/no-key APIs: Open-Meteo (weather), Wikimedia Research (facts), DuckDuckGo Instant Answer (quick lookup). Use APIs tab to run live tests."
-            }
+            SpecializedAgent.YOUTUBE_STRATEGY,
             SpecializedAgent.RESEARCH,
-            SpecializedAgent.BUSINESS,
-            SpecializedAgent.CODING -> {
+            SpecializedAgent.CODING_ARCHITECT,
+            SpecializedAgent.CODING_DEVELOPER,
+            SpecializedAgent.CODE_REVIEW,
+            SpecializedAgent.TESTING_DEBUGGING,
+            SpecializedAgent.TASK_PLANNER,
+            SpecializedAgent.MASTER_SUPERVISOR -> {
+                val profile = if (step.agent in setOf(
+                        SpecializedAgent.CODING_ARCHITECT,
+                        SpecializedAgent.CODING_DEVELOPER,
+                        SpecializedAgent.CODE_REVIEW,
+                        SpecializedAgent.TESTING_DEBUGGING
+                    )
+                ) AiTaskProfile.CODING_REASONING_STRUCTURED else AiTaskProfile.CHAT_OR_VOICE_TEXT
+
                 val response = apiRouter.route(
                     RouterRequest(
-                        systemInstruction = "You are Maya's ${step.agent.displayName}. ${step.agent.specialty}. Be concise, factual, honest about unknowns, and never promise guaranteed profits or fabricate data.",
-                        prompt = "Goal: $goal\nShared context: $sharedContext\nGive a crisp 3-bullet actionable plan.",
-                        taskProfile = if (step.agent == SpecializedAgent.CODING) {
-                            AiTaskProfile.CODING_REASONING_STRUCTURED
-                        } else {
-                            AiTaskProfile.CHAT_OR_VOICE_TEXT
-                        },
-                        maxTokens = 320,
-                        temperature = 0.45
+                        systemInstruction = "You are Maya's ${step.agent.displayName}. ${step.agent.specialty}. Reply in max 3 concise honest bullets. Never invent analytics or promise profits.",
+                        prompt = "Goal: $goal\nContext: $sharedContext",
+                        taskProfile = profile,
+                        maxTokens = 280,
+                        temperature = 0.4
                     )
                 )
                 if (response.isSuccess) {
                     val r = response.getOrThrow()
-                    "[${r.provider.displayName}] ${NaturalLanguageHumanizer.cleanText(r.text).take(380)}"
+                    NaturalLanguageHumanizer.cleanText(r.text).take(340) to "${r.provider.displayName} (${r.modelId})"
                 } else {
-                    "Offline fallback plan ready for \"${goal.take(60)}\": 1) Clarify target & success metric. 2) Check local docs/memories. 3) Reconnect an AI key in Settings for live synthesis."
+                    val skillHints = AgentSkillsRegistry.selectForPrompt(goal, maxResults = 2)
+                        .joinToString(", ") { "${it.name} v${it.version}" }
+                        .ifBlank { "General Planner" }
+                    "Offline fallback (${step.agent.displayName}): Review context & proceed safely on a feature branch. Matching skills: $skillHints." to "Offline Template"
                 }
             }
-            SpecializedAgent.API_INTEGRATION,
-            SpecializedAgent.DEVICE_CONTROL,
-            SpecializedAgent.WORKFLOW_AUTOMATION -> {
+            SpecializedAgent.ANDROID_AUTOMATION,
+            SpecializedAgent.API_INTEGRATION -> {
                 val a11y = if (phoneAutomation.isAccessibilityConnected()) "Accessibility active" else "Accessibility off"
-                "Capability check complete ($a11y). Explicit user approval required before execution."
+                "Capability check ($a11y). Explicit approval required." to "Local Guard"
             }
         }
     }
