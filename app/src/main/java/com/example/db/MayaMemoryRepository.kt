@@ -85,6 +85,13 @@ class MayaMemoryRepository(context: Context) {
 
     suspend fun deleteMemory(id: Long) = dao.deleteMemoryById(id)
 
+    suspend fun updateMemory(id: Long, newContent: String, newTags: String = "") {
+        val safe = sanitizeForStorage(newContent)
+        if (safe.isNotEmpty()) {
+            dao.updateMemoryById(id, safe, newTags.trim())
+        }
+    }
+
     suspend fun semanticSearchMemories(query: String, limit: Int = 8): List<MemoryEntity> {
         val pool = dao.getRecentMemoriesSnapshot(120)
         val q = query.trim()

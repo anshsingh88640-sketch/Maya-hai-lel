@@ -36,9 +36,26 @@ import com.example.engines.InstalledAppEntry
 import com.example.engines.KnowledgeDocumentEngine
 import com.example.engines.OnDeviceMlKitEngine
 import com.example.engines.PendingSensitiveAction
+import com.example.brain.MasterBrainRun
+import com.example.brain.MasterBrainSupervisor
+import com.example.brain.SpecializedAgent
+import com.example.engines.AffiliateResearchItem
+import com.example.engines.BusinessCommandCenter
+import com.example.engines.BusinessOpportunityItem
+import com.example.engines.CreatorChannelProfile
+import com.example.engines.CreatorProject
+import com.example.engines.DigitalProductItem
+import com.example.engines.FreelanceClientLead
+import com.example.engines.MoneyLedgerSnapshot
 import com.example.engines.PhoneAutomationCoordinator
 import com.example.engines.SchedulerFocusEngine
 import com.example.engines.StudyTeacherEngine
+import com.example.engines.YouTubeCreatorPipeline
+import com.example.integrations.ApiIntegrationManager
+import com.example.integrations.ManagedIntegration
+import com.example.integrations.YouTubeSetupWizardState
+import com.example.security.PermissionApprovalRequest
+import com.example.security.UniversalPermissionCenter
 import com.example.model.MayaLiveSnapshot
 import com.example.model.MayaPersona
 import com.example.model.MayaRuntimeBus
@@ -112,7 +129,11 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val apiRouterManager = ApiRouterManager(prefsRepo)
     private val knowledgeEngine = KnowledgeDocumentEngine(appContext, memoryRepo, apiRouterManager)
     private val creatorEngine = CreatorWorkspaceEngine(apiRouterManager)
+    val creatorPipeline = YouTubeCreatorPipeline(appContext)
+    val businessCenter = BusinessCommandCenter(appContext)
+    val integrationManager = ApiIntegrationManager(appContext, prefsRepo)
     val phoneAutomation = PhoneAutomationCoordinator(appContext)
+    val masterBrain = MasterBrainSupervisor(apiRouterManager, memoryRepo, creatorEngine, phoneAutomation)
     private val schedulerEngine = SchedulerFocusEngine(appContext)
     private val geminiRestClient = GeminiRestClient(
         prefsRepo = prefsRepo,
@@ -182,6 +203,19 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    val activeBrainRun: StateFlow<MasterBrainRun?> = masterBrain.activeRun
+    val brainAgentStatuses: StateFlow<Map<SpecializedAgent, String>> = masterBrain.agentStatus
+    val brainRunHistory: StateFlow<List<MasterBrainRun>> = masterBrain.runHistory
+    val managedIntegrations: StateFlow<List<ManagedIntegration>> = integrationManager.integrations
+    val youtubeWizardState: StateFlow<YouTubeSetupWizardState> = integrationManager.youtubeWizard
+    val permissionRequests: StateFlow<List<PermissionApprovalRequest>> = UniversalPermissionCenter.requests
+    val creatorChannels: StateFlow<List<CreatorChannelProfile>> = creatorPipeline.channels
+    val creatorProjects: StateFlow<List<CreatorProject>> = creatorPipeline.projects
+    val businessClients: StateFlow<List<FreelanceClientLead>> = businessCenter.clients
+    val businessProducts: StateFlow<List<DigitalProductItem>> = businessCenter.products
+    val businessOpportunities: StateFlow<List<BusinessOpportunityItem>> = businessCenter.opportunities
+    val businessAffiliates: StateFlow<List<AffiliateResearchItem>> = businessCenter.affiliates
 
     private val _uiState = MutableStateFlow(MayaUiControlState())
     val uiState: StateFlow<MayaUiControlState> = _uiState.asStateFlow()
@@ -1387,5 +1421,147 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
             }
         }
+    }
+
+    // ==================== MASTER BRAIN, API MANAGER, PERMISSIONS, CREATOR & BUSINESS ====================
+
+    fun runMasterBrainGoal(goal: String) {
+        if (goal.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Master Brain delegating goal across agents…") }
+            val result = masterBrain.executeGoal(goal)
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = result.completedReport) }
+        }
+    }
+
+    fun stopAllAutonomousTasks() {
+        masterBrain.cancelActiveRun()
+        _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Stopped all running tasks & cancelled pending approvals.") }
+    }
+
+    fun approvePermissionRequest(id: String) {
+        val msg = UniversalPermissionCenter.approve(id)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun denyPermissionRequest(id: String) {
+        val msg = UniversalPermissionCenter.deny(id)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun clearResolvedPermissions() {
+        UniversalPermissionCenter.clearResolvedHistory()
+    }
+
+    fun testManagedIntegration(id: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Testing live integration health…") }
+            val updated = integrationManager.testIntegration(id)
+            val note = "${updated.name}: ${updated.status.label}" +
+                if (updated.lastError.isNotBlank()) " (${updated.lastError})" else ""
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = note) }
+        }
+    }
+
+    fun toggleManagedIntegration(id: String, enabled: Boolean) {
+        integrationManager.setIntegrationEnabled(id, enabled)
+    }
+
+    fun disconnectManagedIntegration(id: String) {
+        integrationManager.disconnectIntegration(id)
+        _uiState.update { it.copy(hubStatusBanner = "Integration disconnected cleanly.") }
+    }
+
+    fun removeOptionalIntegration(id: String) {
+        integrationManager.removeOptionalIntegration(id)
+    }
+
+    fun restoreOptionalIntegrations() {
+        integrationManager.restoreRemovedIntegrations()
+        _uiState.update { it.copy(hubStatusBanner = "Optional integrations restored.") }
+    }
+
+    fun openOfficialGoogleUrl(url: String) {
+        val opened = integrationManager.openOfficialGooglePage(url)
+        if (!opened) _uiState.update { it.copy(hubStatusBanner = "Could not open official Google Console URL.") }
+    }
+
+    fun saveYouTubeCredentials(clientId: String, accessToken: String, apiKey: String) {
+        integrationManager.saveYouTubeCredentials(clientId, accessToken, apiKey)
+        _uiState.update { it.copy(hubStatusBanner = "YouTube credentials saved encrypted locally.") }
+    }
+
+    fun addCreatorChannel(name: String, niche: String) {
+        creatorPipeline.addChannel(name, niche)
+        _uiState.update { it.copy(hubStatusBanner = "Channel profile added.") }
+    }
+
+    fun createCreatorProject(title: String, channelName: String, niche: String, hook: String, thumb: String) {
+        creatorPipeline.createProject(title, channelName, niche, hook, thumb)
+        _uiState.update { it.copy(hubStatusBanner = "Creator project added to pipeline.") }
+    }
+
+    fun advanceCreatorProject(projectId: String) {
+        val msg = creatorPipeline.advanceProjectStage(projectId)
+        _uiState.update { it.copy(hubStatusBanner = msg) }
+    }
+
+    fun toggleCreatorQualityCheck(projectId: String) {
+        creatorPipeline.toggleQualityCheck(projectId)
+    }
+
+    fun deleteCreatorProject(projectId: String) {
+        creatorPipeline.deleteProject(projectId)
+    }
+
+    fun updateMemoryEntry(id: Long, content: String, tags: String) {
+        viewModelScope.launch {
+            memoryRepo.updateMemory(id, content, tags)
+            _uiState.update { it.copy(hubStatusBanner = "Memory updated & sanitized.") }
+        }
+    }
+
+    fun preferredReplyLanguage(): String = prefsRepo.getPreferredReplyLanguage()
+    fun setPreferredReplyLanguage(language: String) = prefsRepo.setPreferredReplyLanguage(language)
+    fun isAdaptiveEmpathyEnabled(): Boolean = prefsRepo.isAdaptiveEmpathyEnabled()
+    fun setAdaptiveEmpathyEnabled(enabled: Boolean) = prefsRepo.setAdaptiveEmpathyEnabled(enabled)
+
+    fun addBusinessClient(name: String, niche: String, quote: Double, note: String) {
+        businessCenter.addClientLead(name, niche, quote, note)
+    }
+
+    fun advanceBusinessClient(id: String) = businessCenter.advanceClientStatus(id)
+    fun deleteBusinessClient(id: String) = businessCenter.deleteClient(id)
+
+    fun addBusinessProduct(title: String, format: String, problem: String, price: Double) {
+        businessCenter.addDigitalProduct(title, format, problem, price)
+    }
+
+    fun recordBusinessProductSale(id: String, amount: Double) = businessCenter.recordProductSale(id, amount)
+    fun deleteBusinessProduct(id: String) = businessCenter.deleteProduct(id)
+
+    fun addBusinessOpportunity(
+        title: String,
+        problem: String,
+        model: String,
+        cost: Double,
+        estRev: Double,
+        risk: String,
+        validation: String
+    ) {
+        businessCenter.addOpportunity(title, problem, model, cost, estRev, risk, validation)
+    }
+
+    fun deleteBusinessOpportunity(id: String) = businessCenter.deleteOpportunity(id)
+
+    fun addBusinessAffiliate(product: String, terms: String, commissionPct: Double, notes: String) {
+        businessCenter.addAffiliate(product, terms, commissionPct, notes)
+    }
+
+    fun deleteBusinessAffiliate(id: String) = businessCenter.deleteAffiliate(id)
+
+    fun buildCurrentMoneyLedger(expenses: List<ExpenseEntity>): MoneyLedgerSnapshot {
+        val totalExpenses = expenses.sumOf { it.amount }
+        return businessCenter.buildMoneyLedger(totalExpenses)
     }
 }

@@ -29,19 +29,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Api
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BusinessCenter
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
@@ -85,10 +90,27 @@ import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusGreen
 
+import com.example.brain.MasterBrainRun
+import com.example.brain.SpecializedAgent
+import com.example.engines.AffiliateResearchItem
+import com.example.engines.BusinessOpportunityItem
+import com.example.engines.CreatorChannelProfile
+import com.example.engines.CreatorProject
+import com.example.engines.DigitalProductItem
+import com.example.engines.FreelanceClientLead
+import com.example.engines.MoneyLedgerSnapshot
+import com.example.integrations.ManagedIntegration
+import com.example.integrations.YouTubeSetupWizardState
+import com.example.security.PermissionApprovalRequest
+
 enum class MayaHubTab(val label: String, val icon: ImageVector) {
+    BRAIN("Brain", Icons.Rounded.Hub),
+    APIS("APIs", Icons.Rounded.Api),
+    PERMS("Perms", Icons.Rounded.Security),
+    BUSINESS("Business", Icons.Rounded.BusinessCenter),
+    CREATOR("Creator", Icons.Rounded.VideoLibrary),
     SKILLS("Skills", Icons.Rounded.AutoAwesome),
     MEMORY("Memory", Icons.Rounded.Memory),
-    CREATOR("Creator", Icons.Rounded.VideoLibrary),
     NOTIFS("Notifs", Icons.Rounded.NotificationsActive),
     SCHEDULER("Schedule", Icons.Rounded.Schedule),
     DOCS("Docs", Icons.Rounded.Description),
@@ -138,11 +160,56 @@ fun MayaHubScreen(
     onOpenShortcut: (String) -> Unit,
     onRefreshHealth: () -> Unit,
     onClearCrashLog: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    // Autonomous Partner Upgrade parameters (with safe defaults for callers)
+    activeBrainRun: MasterBrainRun? = null,
+    brainAgentStatuses: Map<SpecializedAgent, String> = emptyMap(),
+    brainRunHistory: List<MasterBrainRun> = emptyList(),
+    managedIntegrations: List<ManagedIntegration> = emptyList(),
+    youtubeWizardState: YouTubeSetupWizardState = YouTubeSetupWizardState(),
+    permissionRequests: List<PermissionApprovalRequest> = emptyList(),
+    creatorChannels: List<CreatorChannelProfile> = emptyList(),
+    creatorProjects: List<CreatorProject> = emptyList(),
+    moneyLedger: MoneyLedgerSnapshot = MoneyLedgerSnapshot(0.0, 0.0, 0.0, 0.0, 0.0),
+    businessClients: List<FreelanceClientLead> = emptyList(),
+    businessProducts: List<DigitalProductItem> = emptyList(),
+    businessOpportunities: List<BusinessOpportunityItem> = emptyList(),
+    businessAffiliates: List<AffiliateResearchItem> = emptyList(),
+    preferredReplyLanguage: String = "Hinglish",
+    adaptiveEmpathyEnabled: Boolean = true,
+    onRunMasterBrainGoal: (String) -> Unit = {},
+    onStopAllTasks: () -> Unit = {},
+    onApprovePermission: (String) -> Unit = {},
+    onDenyPermission: (String) -> Unit = {},
+    onClearResolvedPermissions: () -> Unit = {},
+    onTestIntegration: (String) -> Unit = {},
+    onToggleIntegration: (String, Boolean) -> Unit = { _, _ -> },
+    onDisconnectIntegration: (String) -> Unit = {},
+    onRemoveOptionalIntegration: (String) -> Unit = {},
+    onRestoreOptionalIntegrations: () -> Unit = {},
+    onOpenOfficialGoogleUrl: (String) -> Unit = {},
+    onSaveYouTubeCredentials: (String, String, String) -> Unit = { _, _, _ -> },
+    onCreateCreatorProject: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onAdvanceCreatorProject: (String) -> Unit = {},
+    onToggleCreatorQuality: (String) -> Unit = {},
+    onDeleteCreatorProject: (String) -> Unit = {},
+    onUpdateMemory: (Long, String, String) -> Unit = { _, _, _ -> },
+    onSetReplyLanguage: (String) -> Unit = {},
+    onSetAdaptiveEmpathy: (Boolean) -> Unit = {},
+    onAddBusinessClient: (String, String, Double, String) -> Unit = { _, _, _, _ -> },
+    onAdvanceBusinessClient: (String) -> Unit = {},
+    onDeleteBusinessClient: (String) -> Unit = {},
+    onAddBusinessProduct: (String, String, String, Double) -> Unit = { _, _, _, _ -> },
+    onRecordBusinessProductSale: (String, Double) -> Unit = { _, _ -> },
+    onDeleteBusinessProduct: (String) -> Unit = {},
+    onAddBusinessOpportunity: (String, String, String, Double, Double, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteBusinessOpportunity: (String) -> Unit = {},
+    onAddBusinessAffiliate: (String, String, Double, String) -> Unit = { _, _, _, _ -> },
+    onDeleteBusinessAffiliate: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
     val colors = MaterialTheme.colorScheme
-    var selectedTab by remember { mutableStateOf(MayaHubTab.SKILLS) }
+    var selectedTab by remember { mutableStateOf(MayaHubTab.BRAIN) }
 
     Column(
         modifier = Modifier
@@ -165,7 +232,7 @@ fun MayaHubScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text("Maya Hub", style = MaterialTheme.typography.headlineSmall, color = colors.onBackground, fontWeight = FontWeight.Bold)
-                    Text("Skills • Memory • Creator • Tools • Health", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                    Text("Brain • APIs • Perms • Business • Creator • Health", style = MaterialTheme.typography.labelSmall, color = colors.primary)
                 }
             }
             IconButton(
@@ -249,12 +316,61 @@ fun MayaHubScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when (selectedTab) {
+                MayaHubTab.BRAIN -> MasterBrainTabContent(
+                    activeRun = activeBrainRun,
+                    agentStatuses = brainAgentStatuses,
+                    runHistory = brainRunHistory,
+                    isBusy = isBusy,
+                    onSubmitGoal = onRunMasterBrainGoal,
+                    onCancelAll = onStopAllTasks
+                )
+                MayaHubTab.APIS -> ApiManagerTabContent(
+                    integrations = managedIntegrations,
+                    youtubeWizard = youtubeWizardState,
+                    isBusy = isBusy,
+                    onTestIntegration = onTestIntegration,
+                    onToggleIntegration = onToggleIntegration,
+                    onDisconnectIntegration = onDisconnectIntegration,
+                    onRemoveOptional = onRemoveOptionalIntegration,
+                    onRestoreRemoved = onRestoreOptionalIntegrations,
+                    onOpenOfficialGoogleUrl = onOpenOfficialGoogleUrl,
+                    onSaveYouTubeCredentials = onSaveYouTubeCredentials
+                )
+                MayaHubTab.PERMS -> PermissionCenterTabContent(
+                    requests = permissionRequests,
+                    onApprove = onApprovePermission,
+                    onDeny = onDenyPermission,
+                    onStopAllTasks = onStopAllTasks,
+                    onClearHistory = onClearResolvedPermissions
+                )
+                MayaHubTab.BUSINESS -> BusinessCommandTabContent(
+                    ledger = moneyLedger,
+                    clients = businessClients,
+                    products = businessProducts,
+                    opportunities = businessOpportunities,
+                    affiliates = businessAffiliates,
+                    onAddClient = onAddBusinessClient,
+                    onAdvanceClient = onAdvanceBusinessClient,
+                    onDeleteClient = onDeleteBusinessClient,
+                    onAddProduct = onAddBusinessProduct,
+                    onRecordProductSale = onRecordBusinessProductSale,
+                    onDeleteProduct = onDeleteBusinessProduct,
+                    onAddOpportunity = onAddBusinessOpportunity,
+                    onDeleteOpportunity = onDeleteBusinessOpportunity,
+                    onAddAffiliate = onAddBusinessAffiliate,
+                    onDeleteAffiliate = onDeleteBusinessAffiliate
+                )
                 MayaHubTab.SKILLS -> SkillsTabContent(skills = skills, onToggleSkill = onToggleSkill)
                 MayaHubTab.MEMORY -> MemoryTabContent(
                     settings = settings,
                     memories = memories,
+                    preferredReplyLanguage = preferredReplyLanguage,
+                    adaptiveEmpathyEnabled = adaptiveEmpathyEnabled,
                     onSearchMemories = onSearchMemories,
                     onDeleteMemory = onDeleteMemory,
+                    onUpdateMemory = onUpdateMemory,
+                    onSetReplyLanguage = onSetReplyLanguage,
+                    onSetAdaptiveEmpathy = onSetAdaptiveEmpathy,
                     onPickSafBackupFolder = onPickSafBackupFolder,
                     onExportBackup = onExportBackup,
                     onRestoreBackup = onRestoreBackup,
@@ -263,7 +379,14 @@ fun MayaHubScreen(
                 MayaHubTab.CREATOR -> CreatorTabContent(
                     output = creatorOutput,
                     isBusy = isBusy,
-                    onGenerate = onGenerateCreatorAsset
+                    projects = creatorProjects,
+                    channels = creatorChannels,
+                    onGenerate = onGenerateCreatorAsset,
+                    onCreateProject = onCreateCreatorProject,
+                    onAdvanceProject = onAdvanceCreatorProject,
+                    onToggleQuality = onToggleCreatorQuality,
+                    onDeleteProject = onDeleteCreatorProject,
+                    onOpenYouTubeSetup = { selectedTab = MayaHubTab.APIS }
                 )
                 MayaHubTab.NOTIFS -> NotifsTabContent(
                     items = notificationHistory,
@@ -359,8 +482,13 @@ private fun SkillsTabContent(
 private fun MemoryTabContent(
     settings: MayaSettingsData,
     memories: List<MemoryEntity>,
+    preferredReplyLanguage: String,
+    adaptiveEmpathyEnabled: Boolean,
     onSearchMemories: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
+    onUpdateMemory: (Long, String, String) -> Unit,
+    onSetReplyLanguage: (String) -> Unit,
+    onSetAdaptiveEmpathy: (Boolean) -> Unit,
     onPickSafBackupFolder: () -> Unit,
     onExportBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
@@ -368,6 +496,31 @@ private fun MemoryTabContent(
 ) {
     val colors = MaterialTheme.colorScheme
     var search by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<Long?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var langState by remember(preferredReplyLanguage) { mutableStateOf(preferredReplyLanguage) }
+    var empathyState by remember(adaptiveEmpathyEnabled) { mutableStateOf(adaptiveEmpathyEnabled) }
+
+    HubCard {
+        Text("Emotional & Language Preferences", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+        Text("Raw audio is never stored by default. Tone cues are treated as probable estimates, never certainty.", style = MaterialTheme.typography.labelSmall, color = StatusGreen)
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Adaptive empathetic tone", style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+            Switch(checked = empathyState, onCheckedChange = { empathyState = it; onSetAdaptiveEmpathy(it) })
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Hinglish", "Hindi", "English").forEach { lang ->
+                val selected = langState == lang
+                if (selected) {
+                    Button(onClick = { langState = lang; onSetReplyLanguage(lang) }, modifier = Modifier.weight(1f).height(48.dp)) { Text(lang) }
+                } else {
+                    OutlinedButton(onClick = { langState = lang; onSetReplyLanguage(lang) }, modifier = Modifier.weight(1f).height(48.dp)) { Text(lang) }
+                }
+            }
+        }
+    }
 
     HubCard {
         Text("SD-Card / SAF Backup & 3D Avatar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
@@ -405,14 +558,26 @@ private fun MemoryTabContent(
     } else {
         memories.forEach { mem ->
             HubCard {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(mem.category.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(mem.content, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                if (editingId == mem.id) {
+                    OutlinedTextField(value = editText, onValueChange = { editText = it }, label = { Text("Correct memory") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onUpdateMemory(mem.id, editText, mem.tags); editingId = null }, modifier = Modifier.height(48.dp)) { Text("Save") }
+                        OutlinedButton(onClick = { editingId = null }, modifier = Modifier.height(48.dp)) { Text("Cancel") }
                     }
-                    IconButton(onClick = { onDeleteMemory(mem.id) }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory", tint = StatusError)
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(mem.category.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(mem.content, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                        }
+                        IconButton(onClick = { editingId = mem.id; editText = mem.content }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit memory", tint = colors.primary)
+                        }
+                        IconButton(onClick = { onDeleteMemory(mem.id) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory", tint = StatusError)
+                        }
                     }
                 }
             }
@@ -424,16 +589,31 @@ private fun MemoryTabContent(
 private fun CreatorTabContent(
     output: CreatorOutput?,
     isBusy: Boolean,
-    onGenerate: (String, CreatorDeliverableType) -> Unit
+    projects: List<CreatorProject>,
+    channels: List<CreatorChannelProfile>,
+    onGenerate: (String, CreatorDeliverableType) -> Unit,
+    onCreateProject: (String, String, String, String, String) -> Unit,
+    onAdvanceProject: (String) -> Unit,
+    onToggleQuality: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
+    onOpenYouTubeSetup: () -> Unit
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var topic by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(CreatorDeliverableType.FULL_SCRIPT) }
+    var newProjTitle by remember { mutableStateOf("") }
+    var newProjHook by remember { mutableStateOf("") }
+    var newProjThumb by remember { mutableStateOf("") }
 
     HubCard {
-        Text("YouTube & Creator Studio", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
-        Text("Generate scripts, hooks, SEO, calendars & shot lists. Private YouTube analytics require authorized OAuth.", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("YouTube & Creator Studio", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                Text("Pipeline: Research → Topic → Script → Edit → Thumbnail → SEO → Check → Approval → Publish", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+            OutlinedButton(onClick = onOpenYouTubeSetup, modifier = Modifier.height(48.dp)) { Text("YouTube API") }
+        }
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedTextField(
             value = topic,
@@ -485,6 +665,44 @@ private fun CreatorTabContent(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(output.body, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+        }
+    }
+
+    HubCard {
+        Text("Creator Project Pipeline (${projects.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(value = newProjTitle, onValueChange = { newProjTitle = it }, label = { Text("New project title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(value = newProjHook, onValueChange = { newProjHook = it }, label = { Text("Opening Hook") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(value = newProjThumb, onValueChange = { newProjThumb = it }, label = { Text("Thumbnail Concept") }, singleLine = true, modifier = Modifier.weight(1f))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = {
+                onCreateProject(newProjTitle, channels.firstOrNull()?.name ?: "Main Channel", "General", newProjHook, newProjThumb)
+                newProjTitle = ""; newProjHook = ""; newProjThumb = ""
+            },
+            enabled = newProjTitle.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("Add Project to Pipeline") }
+    }
+
+    projects.forEach { proj ->
+        HubCard {
+            Text("${proj.title} • ${proj.stage.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+            Text(
+                "Channel: ${proj.channelName} • Quality: ${if (proj.qualityPassed) "Passed" else "Pending"} • Publish Approved: ${if (proj.publishApprovedByUser) "Yes" else "Required"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (proj.publishApprovedByUser) StatusGreen else StatusAmber
+            )
+            if (proj.hookIdea.isNotBlank()) Text("Hook: ${proj.hookIdea}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = { onAdvanceProject(proj.id) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Next Stage") }
+                OutlinedButton(onClick = { onToggleQuality(proj.id) }, modifier = Modifier.height(48.dp)) { Text("QC") }
+                OutlinedButton(onClick = { onDeleteProject(proj.id) }, modifier = Modifier.height(48.dp)) { Text("Del") }
+            }
         }
     }
 }

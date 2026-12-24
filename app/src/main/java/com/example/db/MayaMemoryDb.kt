@@ -273,6 +273,10 @@ interface MayaMemoryDao {
     @Query("DELETE FROM memories WHERE id = :id")
     suspend fun deleteMemoryById(id: Long)
 
+    // Update/correct single memory (user-controlled accuracy)
+    @Query("UPDATE memories SET content = :content, tags = :tags WHERE id = :id")
+    suspend fun updateMemoryById(id: Long, content: String, tags: String)
+
     // 8. Smart Notification History
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNotificationHistory(entry: NotificationHistoryEntity): Long

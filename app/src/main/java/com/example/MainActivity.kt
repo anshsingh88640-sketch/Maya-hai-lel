@@ -81,6 +81,22 @@ class MainActivity : ComponentActivity() {
                 val notificationHistory by viewModel.notificationHistory.collectAsStateWithLifecycle()
                 val indexedDocs by viewModel.indexedDocuments.collectAsStateWithLifecycle()
                 val scheduledRoutines by viewModel.scheduledRoutines.collectAsStateWithLifecycle()
+                val recentExpenses by viewModel.recentExpenses.collectAsStateWithLifecycle()
+                val activeBrainRun by viewModel.activeBrainRun.collectAsStateWithLifecycle()
+                val brainAgentStatuses by viewModel.brainAgentStatuses.collectAsStateWithLifecycle()
+                val brainRunHistory by viewModel.brainRunHistory.collectAsStateWithLifecycle()
+                val managedIntegrations by viewModel.managedIntegrations.collectAsStateWithLifecycle()
+                val youtubeWizardState by viewModel.youtubeWizardState.collectAsStateWithLifecycle()
+                val permissionRequests by viewModel.permissionRequests.collectAsStateWithLifecycle()
+                val creatorChannels by viewModel.creatorChannels.collectAsStateWithLifecycle()
+                val creatorProjects by viewModel.creatorProjects.collectAsStateWithLifecycle()
+                val businessClients by viewModel.businessClients.collectAsStateWithLifecycle()
+                val businessProducts by viewModel.businessProducts.collectAsStateWithLifecycle()
+                val businessOpportunities by viewModel.businessOpportunities.collectAsStateWithLifecycle()
+                val businessAffiliates by viewModel.businessAffiliates.collectAsStateWithLifecycle()
+                val moneyLedger = remember(recentExpenses, businessClients, businessProducts, businessOpportunities, businessAffiliates) {
+                    viewModel.buildCurrentMoneyLedger(recentExpenses)
+                }
 
                 var permRefreshTick by remember { mutableIntStateOf(0) }
                 val resumeTick by resumeTickState
@@ -321,7 +337,51 @@ class MainActivity : ComponentActivity() {
                             onOpenShortcut = viewModel::openSystemShortcut,
                             onRefreshHealth = viewModel::refreshHealthDiagnostics,
                             onClearCrashLog = viewModel::clearCrashLog,
-                            onClose = viewModel::closeMayaHub
+                            onClose = viewModel::closeMayaHub,
+                            activeBrainRun = activeBrainRun,
+                            brainAgentStatuses = brainAgentStatuses,
+                            brainRunHistory = brainRunHistory,
+                            managedIntegrations = managedIntegrations,
+                            youtubeWizardState = youtubeWizardState,
+                            permissionRequests = permissionRequests,
+                            creatorChannels = creatorChannels,
+                            creatorProjects = creatorProjects,
+                            moneyLedger = moneyLedger,
+                            businessClients = businessClients,
+                            businessProducts = businessProducts,
+                            businessOpportunities = businessOpportunities,
+                            businessAffiliates = businessAffiliates,
+                            preferredReplyLanguage = viewModel.preferredReplyLanguage(),
+                            adaptiveEmpathyEnabled = viewModel.isAdaptiveEmpathyEnabled(),
+                            onRunMasterBrainGoal = viewModel::runMasterBrainGoal,
+                            onStopAllTasks = viewModel::stopAllAutonomousTasks,
+                            onApprovePermission = viewModel::approvePermissionRequest,
+                            onDenyPermission = viewModel::denyPermissionRequest,
+                            onClearResolvedPermissions = viewModel::clearResolvedPermissions,
+                            onTestIntegration = viewModel::testManagedIntegration,
+                            onToggleIntegration = viewModel::toggleManagedIntegration,
+                            onDisconnectIntegration = viewModel::disconnectManagedIntegration,
+                            onRemoveOptionalIntegration = viewModel::removeOptionalIntegration,
+                            onRestoreOptionalIntegrations = viewModel::restoreOptionalIntegrations,
+                            onOpenOfficialGoogleUrl = viewModel::openOfficialGoogleUrl,
+                            onSaveYouTubeCredentials = viewModel::saveYouTubeCredentials,
+                            onCreateCreatorProject = viewModel::createCreatorProject,
+                            onAdvanceCreatorProject = viewModel::advanceCreatorProject,
+                            onToggleCreatorQuality = viewModel::toggleCreatorQualityCheck,
+                            onDeleteCreatorProject = viewModel::deleteCreatorProject,
+                            onUpdateMemory = viewModel::updateMemoryEntry,
+                            onSetReplyLanguage = viewModel::setPreferredReplyLanguage,
+                            onSetAdaptiveEmpathy = viewModel::setAdaptiveEmpathyEnabled,
+                            onAddBusinessClient = viewModel::addBusinessClient,
+                            onAdvanceBusinessClient = viewModel::advanceBusinessClient,
+                            onDeleteBusinessClient = viewModel::deleteBusinessClient,
+                            onAddBusinessProduct = viewModel::addBusinessProduct,
+                            onRecordBusinessProductSale = viewModel::recordBusinessProductSale,
+                            onDeleteBusinessProduct = viewModel::deleteBusinessProduct,
+                            onAddBusinessOpportunity = viewModel::addBusinessOpportunity,
+                            onDeleteBusinessOpportunity = viewModel::deleteBusinessOpportunity,
+                            onAddBusinessAffiliate = viewModel::addBusinessAffiliate,
+                            onDeleteBusinessAffiliate = viewModel::deleteBusinessAffiliate
                         )
                     }
 

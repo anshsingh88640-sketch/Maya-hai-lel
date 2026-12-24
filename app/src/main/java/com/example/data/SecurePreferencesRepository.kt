@@ -359,6 +359,39 @@ class SecurePreferencesRepository(context: Context) {
         refreshSharedState()
     }
 
+    fun getEncryptedCustomSecret(slotName: String): String {
+        if (!Regex("^[a-z0-9_]{2,40}$").matches(slotName)) return ""
+        return runCatching {
+            encryptedPrefs.getString("custom_secret_$slotName", "").orEmpty().trim()
+        }.getOrDefault("")
+    }
+
+    fun saveEncryptedCustomSecret(slotName: String, rawValue: String) {
+        if (!Regex("^[a-z0-9_]{2,40}$").matches(slotName)) return
+        val cleaned = rawValue.trim()
+        runCatching {
+            val editor = encryptedPrefs.edit()
+            if (cleaned.isEmpty()) editor.remove("custom_secret_$slotName")
+            else editor.putString("custom_secret_$slotName", cleaned)
+            editor.commit()
+        }
+    }
+
+    fun getPreferredReplyLanguage(): String =
+        prefs.getString("preferred_reply_language", "Hinglish")?.ifBlank { "Hinglish" } ?: "Hinglish"
+
+    fun setPreferredReplyLanguage(language: String) {
+        val allowed = if (language in setOf("Hindi", "English", "Hinglish")) language else "Hinglish"
+        prefs.edit().putString("preferred_reply_language", allowed).commit()
+    }
+
+    fun isAdaptiveEmpathyEnabled(): Boolean =
+        prefs.getBoolean("adaptive_empathy_enabled", true)
+
+    fun setAdaptiveEmpathyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("adaptive_empathy_enabled", enabled).commit()
+    }
+
     fun saveGitHubActionsConfig(
         rawToken: String,
         owner: String,
