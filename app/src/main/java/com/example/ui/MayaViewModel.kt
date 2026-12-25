@@ -63,14 +63,7 @@ import com.example.repos.RepositoryHubManager
 import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
 import com.example.security.UniversalPermissionCenter
-import com.example.termux.AutoSetupState
-import com.example.termux.ManagedTermuxDependency
-import com.example.termux.TermuxAutoSetupManager
-import com.example.termux.TermuxBridge
-import com.example.termux.TermuxCommandResult
-import com.example.termux.TermuxDependencyManager
-import com.example.termux.TermuxEnvironmentStatus
-import com.example.termux.TermuxInstallerEngine
+import com.example.github.GitHubSkillManager
 import com.example.model.MayaLiveSnapshot
 import com.example.model.MayaPersona
 import com.example.model.MayaRuntimeBus
@@ -149,17 +142,8 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val integrationManager = ApiIntegrationManager(appContext, prefsRepo)
     val workspaceManager = MayaWorkspaceManager(appContext)
     val taskHistoryStore = TaskHistoryAndReportsStore(appContext, workspaceManager)
-    val termuxBridge = TermuxBridge(appContext, workspaceManager)
-    val termuxInstaller = TermuxInstallerEngine(appContext, workspaceManager)
-    val termuxDependencyManager = TermuxDependencyManager(appContext, termuxBridge)
-    val termuxAutoSetupManager = TermuxAutoSetupManager(
-        context = appContext,
-        workspace = workspaceManager,
-        termuxBridge = termuxBridge,
-        installer = termuxInstaller,
-        dependencyManager = termuxDependencyManager,
-        taskHistoryStore = taskHistoryStore
-    )
+    val gitHubSkillManager = GitHubSkillManager(prefsRepo, memoryRepo, workspaceManager)
+    val youTubeApiClient = com.example.youtube.YouTubeApiClient(prefsRepo)
     val repoHubManager = RepositoryHubManager(appContext, workspaceManager, taskHistoryStore)
     val phoneAutomation = PhoneAutomationCoordinator(appContext)
     val masterBrain = MasterBrainSupervisor(apiRouterManager, memoryRepo, creatorEngine, phoneAutomation, taskHistoryStore)
@@ -245,10 +229,29 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val businessProducts: StateFlow<List<DigitalProductItem>> = businessCenter.products
     val businessOpportunities: StateFlow<List<BusinessOpportunityItem>> = businessCenter.opportunities
     val businessAffiliates: StateFlow<List<AffiliateResearchItem>> = businessCenter.affiliates
-    val termuxStatus: StateFlow<TermuxEnvironmentStatus> = termuxBridge.status
-    val termuxHistory: StateFlow<List<TermuxCommandResult>> = termuxBridge.commandHistory
-    val termuxAutoSetupState: StateFlow<AutoSetupState> = termuxAutoSetupManager.state
-    val termuxDependencies: StateFlow<List<ManagedTermuxDependency>> = termuxDependencyManager.dependencies
+    private val _githubTestStatus = MutableStateFlow<String?>(null)
+    val githubTestStatus: StateFlow<String?> = _githubTestStatus.asStateFlow()
+
+    private val _isTestingGitHub = MutableStateFlow(false)
+    val isTestingGitHub: StateFlow<Boolean> = _isTestingGitHub.asStateFlow()
+
+    private val _githubRepos = MutableStateFlow<List<com.example.github.GitHubRepoSummary>>(emptyList())
+    val githubRepos: StateFlow<List<com.example.github.GitHubRepoSummary>> = _githubRepos.asStateFlow()
+
+    private val _isFetchingGitHubRepos = MutableStateFlow(false)
+    val isFetchingGitHubRepos: StateFlow<Boolean> = _isFetchingGitHubRepos.asStateFlow()
+
+    private val _youtubeTestStatus = MutableStateFlow<String?>(null)
+    val youtubeTestStatus: StateFlow<String?> = _youtubeTestStatus.asStateFlow()
+
+    private val _isTestingYouTube = MutableStateFlow(false)
+    val isTestingYouTube: StateFlow<Boolean> = _isTestingYouTube.asStateFlow()
+
+    private val _githubSkillImportLog = MutableStateFlow<String?>(null)
+    val githubSkillImportLog: StateFlow<String?> = _githubSkillImportLog.asStateFlow()
+
+    private val _isImportingGitHubSkill = MutableStateFlow(false)
+    val isImportingGitHubSkill: StateFlow<Boolean> = _isImportingGitHubSkill.asStateFlow()
     val evaluatedRepos: StateFlow<List<EvaluatedRepository>> = repoHubManager.repositories
     val selfUpgradePlans: StateFlow<List<SelfUpgradePlan>> = repoHubManager.upgradePlans
     val taskHistoryRecords: StateFlow<List<TaskHistoryRecord>> = taskHistoryStore.records
@@ -1239,7 +1242,21 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(isHubBusy = true, hubStatusBanner = "Generating ${type.label}…")
             }
-            val output = creatorEngine.generate(topic = topic, deliverable = type)
+            val extraSkills = runCatching {
+                buildString {
+                    append(memoryRepo.buildEnabledSkillsPromptBlock("youtube script seo hook title $topic"))
+                    val ytStats = youTubeApiClient.getCachedAnalyticsSummary()
+                    if (ytStats.isNotBlank()) {
+                        append("\nReal YouTube Channel Context: ")
+                        append(ytStats)
+                    }
+                }
+            }.getOrDefault("")
+            val output = creatorEngine.generate(
+                topic = topic,
+                deliverable = type,
+                extraSkillsContext = extraSkills
+            )
             _uiState.update {
                 it.copy(
                     isHubBusy = false,
@@ -1531,7 +1548,58 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveYouTubeCredentials(clientId: String, accessToken: String, apiKey: String) {
         integrationManager.saveYouTubeCredentials(clientId, accessToken, apiKey)
+        youTubeApiClient.saveCredentials(apiKey, clientId, accessToken)
         _uiState.update { it.copy(hubStatusBanner = "YouTube credentials saved encrypted locally.") }
+    }
+
+    fun saveYouTubeApiSettings(apiKey: String, clientId: String, accessToken: String) {
+        youTubeApiClient.saveCredentials(apiKey, clientId, accessToken)
+        integrationManager.saveYouTubeCredentials(clientId, accessToken, apiKey)
+        _youtubeTestStatus.value = null
+        val msg = "YouTube API credentials encrypted & saved locally."
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, "YouTube API saved securely.", Toast.LENGTH_SHORT).show()
+    }
+
+    fun testYouTubeAndLearnAnalytics(apiKeyDraft: String, accessTokenDraft: String) {
+        if (_isTestingYouTube.value) return
+        viewModelScope.launch {
+            _isTestingYouTube.value = true
+            _youtubeTestStatus.value = "YouTube API se channel stats check ho rahe hain…"
+            val res = youTubeApiClient.fetchChannelAnalytics(
+                overrideAccessToken = accessTokenDraft.ifBlank { null },
+                overrideApiKey = apiKeyDraft.ifBlank { null }
+            )
+            _isTestingYouTube.value = false
+            _youtubeTestStatus.value = res.summaryMessage
+            _uiState.update { it.copy(settingsFeedback = res.summaryMessage) }
+        }
+    }
+
+    fun onYouTubeOAuthTokenReceived(accessToken: String) {
+        val clean = accessToken.trim()
+        if (clean.isEmpty()) {
+            onYouTubeOAuthError("Google ne empty token return kiya — dubara try karein.")
+            return
+        }
+        val existingKey = youTubeApiClient.getSavedDataApiKey()
+        val existingClientId = youTubeApiClient.getSavedOAuthClientId()
+        youTubeApiClient.saveCredentials(existingKey, existingClientId, clean)
+        integrationManager.saveYouTubeCredentials(existingClientId, clean, existingKey)
+        _youtubeTestStatus.value = "Google OAuth token save ho gaya ✓ Ab channel stats fetch kar rahi hoon…"
+        viewModelScope.launch {
+            _isTestingYouTube.value = true
+            val res = youTubeApiClient.fetchChannelAnalytics(overrideAccessToken = clean)
+            _isTestingYouTube.value = false
+            _youtubeTestStatus.value = res.summaryMessage
+            _uiState.update { it.copy(settingsFeedback = res.summaryMessage) }
+        }
+    }
+
+    fun onYouTubeOAuthError(message: String) {
+        _isTestingYouTube.value = false
+        _youtubeTestStatus.value = message
+        _uiState.update { it.copy(settingsFeedback = message) }
     }
 
     fun addCreatorChannel(name: String, niche: String) {
@@ -1608,7 +1676,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         return businessCenter.buildMoneyLedger(totalExpenses)
     }
 
-    // ==================== WORKSPACE, TERMUX, REPOSITORY HUB & DAILY REPORTS ====================
+    // ==================== WORKSPACE, GITHUB AUTOMATION, REPOSITORY HUB & DAILY REPORTS ====================
 
     fun initializeMayaWorkspace() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1620,92 +1688,109 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshTermuxStatus() {
-        val st = termuxBridge.refreshEnvironmentStatus()
-        _uiState.update { it.copy(hubStatusBanner = st.guidanceNote) }
+    fun saveGitHubConfig(pat: String, repoSlug: String, workflowFile: String) {
+        val parsed = GitHubSkillManager.parseOwnerRepo(repoSlug)
+        val owner = parsed?.first.orEmpty()
+        val repo = parsed?.second.orEmpty()
+        val cleanWorkflow = workflowFile.trim().ifBlank { "build-apk.yml" }
+        prefsRepo.saveGitHubActionsConfig(
+            rawToken = pat,
+            owner = owner,
+            repo = repo,
+            workflowFile = cleanWorkflow
+        )
+        val repoNote = if (owner.isNotBlank() && repo.isNotBlank()) " • $owner/$repo" else ""
+        val msg = "GitHub PAT encrypted & saved$repoNote ($cleanWorkflow)."
+        _githubTestStatus.value = null
+        _uiState.update { it.copy(settingsFeedback = msg) }
+        Toast.makeText(appContext, "GitHub settings saved securely.", Toast.LENGTH_SHORT).show()
     }
 
-    fun openTermuxInstall(installApiAddon: Boolean) {
-        val opened = termuxBridge.openOfficialInstallPage(installApiAddon)
-        if (!opened) _uiState.update { it.copy(hubStatusBanner = "Could not open official Termux releases page.") }
-    }
-
-    fun generateTermuxSetupScript(packages: List<String>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = termuxBridge.generateAndSaveSetupScript(packages)
-            res.onSuccess { path ->
-                _uiState.update { it.copy(hubStatusBanner = "Saved selective Termux script to $path") }
-            }.onFailure { err ->
-                _uiState.update { it.copy(hubStatusBanner = "Script save failed: ${err.message}") }
-            }
-        }
-    }
-
-    fun runTermuxCommand(rawCommand: String) {
-        val res = termuxBridge.requestCommandExecution(rawCommand)
-        _uiState.update { it.copy(hubStatusBanner = "[${res.status}] ${res.stdout.ifBlank { res.stderr }}") }
-    }
-
-    fun runOneClickTermuxSetup() {
+    fun testGitHubConnection(patDraft: String) {
+        if (_isTestingGitHub.value) return
         viewModelScope.launch {
-            termuxAutoSetupManager.runOneClickSetup()
-            _uiState.update { it.copy(hubStatusBanner = termuxAutoSetupManager.state.value.statusHeadline) }
+            _isTestingGitHub.value = true
+            _githubTestStatus.value = "GitHub API se connection check ho raha hai…"
+            val res = gitHubSkillManager.testConnection(patDraft.ifBlank { null })
+            _isTestingGitHub.value = false
+            _githubTestStatus.value = res.message
+            _uiState.update { it.copy(settingsFeedback = res.message) }
         }
     }
 
-    fun resetTermuxAutoSetup() {
-        termuxAutoSetupManager.resetSetupWizard()
-        _uiState.update { it.copy(hubStatusBanner = "Termux auto-setup wizard reset.") }
-    }
-
-    fun onTermuxPackageChanged(pkgName: String? = null) {
+    fun fetchMyGitHubRepos(patDraft: String) {
+        if (_isFetchingGitHubRepos.value) return
         viewModelScope.launch {
-            termuxAutoSetupManager.onPackageEnvironmentChanged(pkgName)
-        }
-    }
-
-    fun openInstallUnknownAppsSettings() {
-        if (!termuxBridge.openInstallUnknownAppsSettings()) {
-            _uiState.update { it.copy(hubStatusBanner = "Open Settings → Apps → Special app access → Install unknown apps.") }
-        }
-    }
-
-    fun launchTermuxApp() {
-        if (!termuxBridge.launchTermuxApp()) {
-            _uiState.update { it.copy(hubStatusBanner = "Termux is not installed yet.") }
-        }
-    }
-
-    fun copyTermuxExternalAppsSnippet() {
-        val ok = termuxAutoSetupManager.copyEnableExternalAppsSnippet()
-        _uiState.update {
-            it.copy(
-                hubStatusBanner = if (ok) {
-                    "Copied allow-external-apps snippet! Paste it inside Termux and press Enter."
-                } else {
-                    "Could not copy snippet to clipboard."
+            _isFetchingGitHubRepos.value = true
+            _githubTestStatus.value = "Tumhare GitHub repos dhoondh rahi hoon…"
+            val res = gitHubSkillManager.listUserRepos(limit = 15, overrideToken = patDraft.ifBlank { null })
+            _isFetchingGitHubRepos.value = false
+            res.fold(
+                onSuccess = { list ->
+                    _githubRepos.value = list
+                    val msg = if (list.isEmpty()) {
+                        "GitHub connected ✓ par koi repo nahi mila."
+                    } else {
+                        "${list.size} repo(s) mil gaye ✓ Niche kisi pe tap karke select karo (ya khaali chhod do, Maya auto-detect kar legi)."
+                    }
+                    _githubTestStatus.value = msg
+                    _uiState.update { it.copy(settingsFeedback = msg) }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "GitHub repos fetch fail hua."
+                    _githubTestStatus.value = msg
+                    _uiState.update { it.copy(settingsFeedback = msg) }
                 }
             )
         }
     }
 
-    fun updateTermuxGitIdentity(name: String, email: String) {
-        termuxAutoSetupManager.updateGitIdentity(name, email)
-        _uiState.update { it.copy(hubStatusBanner = "Saved sanitized Git identity locally for Termux setup.") }
+    fun selectDefaultGitHubRepo(fullName: String) {
+        val parsed = GitHubSkillManager.parseOwnerRepo(fullName) ?: return
+        val current = prefsRepo.readSync()
+        prefsRepo.saveGitHubActionsConfig(
+            rawToken = current.githubPat,
+            owner = parsed.first,
+            repo = parsed.second,
+            workflowFile = current.githubWorkflowFile.ifBlank { "youtube-automation.yml" }
+        )
+        val msg = "Default repo set: ${parsed.first}/${parsed.second} ✓"
+        _githubTestStatus.value = msg
+        _uiState.update { it.copy(settingsFeedback = msg) }
     }
 
-    fun setIncludeTermuxApiAddon(include: Boolean) {
-        termuxAutoSetupManager.setIncludeTermuxApiAddon(include)
+    fun importSkillFromGitHubRepo(repoUrl: String) {
+        if (_isImportingGitHubSkill.value) return
+        viewModelScope.launch {
+            _isImportingGitHubSkill.value = true
+            _githubSkillImportLog.value = "GitHub repo fetch & parse ho raha hai…"
+            val res = gitHubSkillManager.importSkillFromRepo(repoUrl)
+            _isImportingGitHubSkill.value = false
+            _githubSkillImportLog.value = res.message
+            _uiState.update { it.copy(hubStatusBanner = res.message) }
+        }
     }
 
-    fun requestInstallTermuxDependency(pkgName: String) {
-        val msg = termuxDependencyManager.requestInstallDependency(pkgName)
-        _uiState.update { it.copy(hubStatusBanner = msg) }
+    fun deleteSkill(skillId: String) {
+        viewModelScope.launch {
+            val target = memoryRepo.getSkillById(skillId)
+            memoryRepo.deleteSkill(skillId)
+            val msg = "Skill '${target?.name ?: skillId}' delete kar di gayi."
+            _githubSkillImportLog.value = msg
+            _uiState.update { it.copy(hubStatusBanner = msg) }
+        }
     }
 
-    fun resetTermuxDependencyRetries() {
-        termuxDependencyManager.resetRetryCounters()
-        _uiState.update { it.copy(hubStatusBanner = "Reset Termux dependency retry counters.") }
+    fun exportSkillsLibraryBackup() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Skill backup JSON ban rahi hai…") }
+            val result = gitHubSkillManager.exportSkillsBackupToDownloads(appContext)
+            val msg = result.getOrElse { err ->
+                "Skill backup fail hua: ${err.message ?: "storage error"}"
+            }
+            _githubSkillImportLog.value = msg
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = msg) }
+        }
     }
 
     fun inspectGitHubRepo(url: String) {

@@ -44,10 +44,16 @@ jobs:
       - name: Ensure debug keystore exists
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Maya AI Debug,O=MayaAI,C=IN"
+            if [ -f debug.keystore.base64 ]; then
+              echo "Decoding committed debug.keystore.base64 for consistent SHA-1..."
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              echo "WARNING: debug.keystore.base64 not found; generating temporary debug keystore (SHA-1 will change each run)."
+              keytool -genkey -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Maya AI Debug,O=MayaAI,C=IN"
+            fi
           fi
 
       - name: Setup Gradle with build caching
@@ -62,6 +68,24 @@ jobs:
       - name: Verify APK output
         run: |
           ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Print APK SHA-1 & SHA-256 Certificate Fingerprints
+        run: |
+          echo "=== Keystore Fingerprints (debug.keystore) ==="
+          FINGERPRINTS=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "Alias name:|Owner:|SHA1:|SHA256:")
+          echo "$FINGERPRINTS"
+          {
+            echo "### Android Signing Fingerprints (for Google Cloud OAuth 2.0)"
+            echo "- **Package Name:** \`com.aistudio.mayaai.vrkpxm\`"
+            echo '```text'
+            echo "$FINGERPRINTS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            echo "=== Signed APK Certs (apksigner) ==="
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          fi
 
       - name: Prepare Release APK name
         if: github.event_name != 'pull_request'

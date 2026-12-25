@@ -18,6 +18,60 @@ class MayaMemoryRepository(context: Context) {
     val savedMacros: Flow<List<MacroEntity>> = dao.observeMacros()
 
     companion object {
+        private val AUTOMATION_KEYWORDS = setOf(
+            "youtube", "script", "scripting", "seo", "title", "hook", "thumbnail",
+            "code", "coding", "kotlin", "python", "debug", "automation", "workflow",
+            "ffmpeg", "video", "hashtag", "description", "api", "prompt", "agent"
+        )
+
+        /**
+         * Pure helper selecting and formatting enabled saved skills into a compact system prompt block.
+         * Prioritizes user-imported GitHub skills and keyword matches for YouTube scripting, SEO, coding, or automation.
+         */
+        fun formatSkillsForPrompt(
+            enabledSkills: List<SkillLibraryEntity>,
+            userPrompt: String,
+            maxChars: Int = 2200
+        ): String {
+            if (enabledSkills.isEmpty() || maxChars < 120) return ""
+            val lowerPrompt = userPrompt.lowercase(Locale.ROOT)
+            val promptTokens = lowerPrompt
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 3 }
+                .toSet()
+            val isTaskRelevant = promptTokens.any { it in AUTOMATION_KEYWORDS }
+
+            val scored = enabledSkills.mapNotNull { skill ->
+                val isGitHubSkill = skill.skillId.startsWith("gh_") ||
+                    skill.sourceRepoUrl.contains("github.com", ignoreCase = true)
+                val hay = "${skill.name} ${skill.description}".lowercase(Locale.ROOT)
+                val overlap = promptTokens.count { token -> hay.contains(token) }
+                // Always include enabled imported GitHub skills; include built-in skills when prompt matches
+                if (!isGitHubSkill && !isTaskRelevant && overlap == 0) {
+                    null
+                } else {
+                    val priority = (if (isGitHubSkill) 10 else 0) + overlap * 3
+                    skill to priority
+                }
+            }.sortedWith(compareByDescending<Pair<SkillLibraryEntity, Int>> { it.second }.thenByDescending { it.first.updatedAt })
+
+            if (scored.isEmpty()) return ""
+
+            val sb = StringBuilder()
+            for ((skill, _) in scored.take(5)) {
+                val safeDesc = com.example.data.MayaWorkspaceManager.redactSecrets(skill.description)
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(420)
+                val line = "- [${skill.name}] $safeDesc"
+                if (sb.length + line.length + 1 > maxChars) break
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(line)
+            }
+            return sb.toString().trim()
+        }
+
         private val secretPatterns = listOf(
             Regex("AIza[0-9A-Za-z_\\-]{20,}"),
             Regex("sk-[0-9A-Za-z_\\-]{16,}"),
@@ -366,6 +420,49 @@ class MayaMemoryRepository(context: Context) {
     }
 
     suspend fun deleteSkill(skillId: String) = dao.deleteSkillById(skillId)
+
+    suspend fun getEnabledSkillsSnapshot(): List<SkillLibraryEntity> =
+        dao.getAllSkillsSnapshot().filter { it.status == "INSTALLED" }
+
+    /**
+     * Builds a bounded, secret-redacted system prompt block from enabled saved skills
+     * whenever the user asks about YouTube scripting, SEO, coding, automation, or general chat.
+     */
+    suspend fun buildEnabledSkillsPromptBlock(userPrompt: String, maxChars: Int = 2200): String {
+        val enabled = runCatching { getEnabledSkillsSnapshot() }.getOrDefault(emptyList())
+        return formatSkillsForPrompt(enabled, userPrompt, maxChars)
+    }
+
+    /**
+     * Serializes the saved Skill Library into a portable, secret-redacted JSON object for backup/export.
+     */
+    suspend fun buildSkillsLibraryBackupJson(): JSONObject {
+        val allSkills = dao.getAllSkillsSnapshot()
+        val arr = JSONArray().apply {
+            allSkills.forEach {
+                put(
+                    JSONObject()
+                        .put("skillId", it.skillId)
+                        .put("name", it.name)
+                        .put("description", com.example.data.MayaWorkspaceManager.redactSecrets(it.description))
+                        .put("sourceRepoUrl", it.sourceRepoUrl)
+                        .put("license", it.license)
+                        .put("version", it.version)
+                        .put("dependencies", it.dependencies)
+                        .put("permissions", it.permissions)
+                        .put("apiRequirement", it.apiRequirement)
+                        .put("status", it.status)
+                        .put("testResult", it.testResult)
+                        .put("updatedAt", it.updatedAt)
+                )
+            }
+        }
+        return JSONObject()
+            .put("schema", "maya_skill_library_backup_v1")
+            .put("exportedAt", System.currentTimeMillis())
+            .put("skillCount", allSkills.size)
+            .put("skills", arr)
+    }
 
     suspend fun logSkillEvent(
         skillId: String,

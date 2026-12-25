@@ -13,6 +13,7 @@ import com.example.db.MayaMemoryRepository
 import com.example.engines.CreatorFocusRoutineEngine
 import com.example.engines.CreatorMediaEngine
 import com.example.engines.DocsAndFilesEngine
+import com.example.engines.FreePublicApisClient
 import com.example.engines.MayaAccessibilityService
 import com.example.engines.MayaCommsEngine
 import com.example.engines.MayaNotificationListener
@@ -22,7 +23,10 @@ import com.example.engines.UtilityEngine
 import com.example.engines.VisionEngine
 import com.example.model.MayaRuntimeBus
 import com.example.model.WhiteboardDrawCommand
+import com.example.data.MayaWorkspaceManager
+import com.example.github.GitHubSkillManager
 import com.example.service.MayaAssistantService
+import com.example.youtube.YouTubeApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -68,9 +72,19 @@ class MayaToolRouter(
     private val onSpeakOnSpeaker: (String) -> Unit = { _ -> }
 ) {
     private val chainAbortFlag = AtomicBoolean(false)
+    private val prefsRepo by lazy { SecurePreferencesRepository(context.applicationContext) }
     private val creatorFocusRoutine by lazy {
-        CreatorFocusRoutineEngine(context.applicationContext, SecurePreferencesRepository(context.applicationContext))
+        CreatorFocusRoutineEngine(context.applicationContext, prefsRepo)
     }
+    private val gitHubSkillManager by lazy {
+        GitHubSkillManager(
+            prefsRepo = prefsRepo,
+            memoryRepo = memoryRepo,
+            workspace = MayaWorkspaceManager(context.applicationContext)
+        )
+    }
+    private val youTubeApiClient by lazy { YouTubeApiClient(prefsRepo) }
+    private val freePublicApis by lazy { FreePublicApisClient() }
 
     fun abortAllRunningActions(): String {
         chainAbortFlag.set(true)
@@ -526,6 +540,130 @@ class MayaToolRouter(
                 val query = args.optString("query").trim()
                 recallFromSecondBrain(query)
             }
+            "github_trigger_workflow" -> {
+                val repoArg = args.optString("repo").trim()
+                val workflowArg = args.optString("workflowFile").trim()
+                val inputsArg = args.optString("inputsJson").ifBlank { "{}" }
+                val res = gitHubSkillManager.triggerWorkflow(
+                    repo = repoArg,
+                    workflowFile = workflowArg,
+                    inputsJson = inputsArg
+                )
+                res.message
+            }
+            "youtube_automation_workflow" -> {
+                val topic = args.optString("topic").trim().ifBlank { "Trending AI Tech Short" }
+                val format = args.optString("format", "shorts").trim()
+                val mode = args.optString("mode", "generate").trim()
+                val privacyStatus = args.optString("privacyStatus", "private").trim()
+                val workflowFile = args.optString("workflowFile", "youtube-automation.yml").trim()
+                val res = gitHubSkillManager.triggerYouTubeAutomation(
+                    topic = topic,
+                    format = format,
+                    mode = mode,
+                    privacyStatus = privacyStatus,
+                    workflowFile = workflowFile
+                )
+                if (res.success) {
+                    scope.launch(Dispatchers.IO) {
+                        var polls = 0
+                        while (polls < 12) {
+                            delay(25_000L)
+                            polls++
+                            val st = gitHubSkillManager.checkLatestWorkflowRunStatus(
+                                repo = res.repoFullName,
+                                workflowFile = res.workflowFile
+                            )
+                            if (st.success && st.status == "completed") {
+                                MayaRuntimeBus.update {
+                                    it.copy(liveSubtitle = st.message, lastAutonomousAction = "youtube_workflow_done")
+                                }
+                                onSpeakOutLoud(st.message)
+                                break
+                            }
+                        }
+                    }
+                    "${res.message} Jaise hi '$topic' ($format) ready hoga, main bol ke bata dungi!"
+                } else {
+                    res.message
+                }
+            }
+            "youtube_workflow_status" -> {
+                gitHubSkillManager.checkLatestWorkflowRunStatus(
+                    repo = args.optString("repo"),
+                    workflowFile = args.optString("workflowFile")
+                ).message
+            }
+            "youtube_channel_analytics" -> {
+                youTubeApiClient.fetchChannelAnalytics(
+                    channelId = args.optString("channelId")
+                ).summaryMessage
+            }
+            "github_list_repos" -> {
+                val limit = args.optInt("limit", 8)
+                gitHubSkillManager.listUserRepos(limit).fold(
+                    onSuccess = { repos ->
+                        if (repos.isEmpty()) "Tumhare GitHub account mein koi repo nahi mila."
+                        else "Tumhare recent GitHub repos:\n" + repos.joinToString("\n") { r ->
+                            "• ${r.fullName} (${if (r.isPrivate) "Private" else "Public"}, ${r.defaultBranch})"
+                        }
+                    },
+                    onFailure = { err -> err.message ?: "GitHub repos fetch fail hua." }
+                )
+            }
+            "social_smart_reply" -> {
+                val sendNow = args.optBoolean("sendNow", false)
+                val userHint = args.optString("userHint").trim()
+                val recent = MayaNotificationListener.getRecentMessages(5)
+                val target = recent.firstOrNull {
+                    it.packageName.contains("whatsapp", true) || it.packageName.contains("instagram", true)
+                } ?: recent.firstOrNull()
+                if (target == null) {
+                    "Abhi koi WhatsApp ya Instagram message notification nahi mila. Notification Access Settings mein check kar lo."
+                } else {
+                    val history = MayaNotificationListener.getConversationHistory(target.packageName, target.sender)
+                        .takeLast(5)
+                        .joinToString("\n")
+                    val draftedReply = if (settings.geminiApiKey.isNotBlank()) {
+                        val prompt = """
+                            You are drafting a short, natural human reply on ${target.appName} to "${target.sender}".
+                            Recent chat context:
+                            $history
+                            Latest message: "${target.text}"
+                            User instruction: ${userHint.ifBlank { "Reply warmly, naturally, and concisely in Hinglish matching their tone." }}
+                            Rules (humanizer): No robotic phrases, no hashtags, no quotation marks, max 1-2 short natural sentences. Return ONLY the reply text.
+                        """.trimIndent()
+                        geminiRest.generateText(settings.geminiApiKey, prompt, expectJson = false)
+                            .getOrNull()
+                            ?.trim()
+                            ?.removeSurrounding("\"")
+                            ?.take(220)
+                            ?.takeIf { it.isNotBlank() }
+                    } else null
+                    val finalReply = draftedReply ?: "Haan bhai, message mil gaya — thodi der mein detail mein baat karta hoon."
+                    if (sendNow && target.supportsInlineReply) {
+                        MayaNotificationListener.replyToRecord(target, finalReply)
+                    } else if (!target.supportsInlineReply) {
+                        "[${target.appName}] ${target.sender} ka message: \"${target.text}\". Draft reply: \"$finalReply\" (inline reply unavailable)."
+                    } else {
+                        "[${target.appName}] ${target.sender} bola: \"${target.text}\". Draft reply ready: \"$finalReply\". Bhejne ke liye bolo 'haan bhej do'."
+                    }
+                }
+            }
+            "free_api_weather" -> freePublicApis.getWeather(args.optString("city", "Patna"))
+            "free_api_currency" -> freePublicApis.convertCurrency(
+                amount = args.optDouble("amount", 1.0),
+                from = args.optString("from", "USD"),
+                to = args.optString("to", "INR")
+            )
+            "free_api_dictionary" -> freePublicApis.defineWord(args.optString("word"))
+            "free_api_wiki" -> freePublicApis.getWikiSummary(args.optString("topic"))
+            "free_api_country" -> freePublicApis.getCountryInfo(args.optString("country"))
+            "free_api_crypto" -> freePublicApis.getCryptoPrice(args.optString("coin", "bitcoin"))
+            "free_api_joke" -> freePublicApis.getRandomJoke()
+            "free_api_tech_news" -> freePublicApis.getTopTechNews(args.optInt("limit", 5))
+            "free_api_advice" -> freePublicApis.getRandomAdvice()
+            "free_api_fact" -> freePublicApis.getFunFact()
 
             else -> "Unknown tool: $name"
         }
@@ -1099,8 +1237,120 @@ class MayaToolRouter(
             )
         }
 
-        // Live Web Info (google_search: Patna weather, cricket score, news, prices, search)
-        val needsLiveWebSearch = lower.contains("weather") || lower.contains("mausam") || lower.contains("cricket") ||
+        // ==================== FREE NO-KEY PUBLIC APIS (from public-apis/public-apis) ====================
+        // Zero AI quota & instant live JSON over HTTPS!
+
+        // 1. Open-Meteo Weather (defaults to Patna, works for any city)
+        if (lower.contains("weather") || lower.contains("mausam") || raw.contains("मौसम")) {
+            val cityMatch = Regex("(?i)(?:in|of|at|ka|ki|mein)\\s+([A-Za-z][A-Za-z\\s]{2,28})$").find(raw)
+                ?.groupValues?.get(1)
+                ?.replace(Regex("(?i)\\b(weather|mausam|today|aaj|kaisa|hai|batao|live|now|please)\\b"), "")
+                ?.trim()
+                ?.takeIf { it.length >= 3 }
+                ?: "Patna"
+            return HybridRouteResult(
+                executeToolCall("free_api_weather", JSONObject().put("city", cityMatch)),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 2. Frankfurter Currency Conversion (e.g., "10 USD to INR", "dollar rate")
+        val fxRegex = Regex("(?i)(\\d+(?:\\.\\d+)?)?\\s*\\b(usd|eur|gbp|jpy|inr|cad|aud|sgd|aed)\\b\\s*(?:to|in|mein|=|se)\\s*\\b(usd|eur|gbp|jpy|inr|cad|aud|sgd|aed)\\b")
+        fxRegex.find(raw)?.let { m ->
+            val amt = m.groupValues[1].toDoubleOrNull() ?: 1.0
+            val from = m.groupValues[2].uppercase(Locale.ROOT)
+            val to = m.groupValues[3].uppercase(Locale.ROOT)
+            return HybridRouteResult(
+                executeToolCall("free_api_currency", JSONObject().put("amount", amt).put("from", from).put("to", to)),
+                usedOnlineCloud = true
+            )
+        }
+        if (lower.contains("dollar rate") || lower.contains("usd rate") || lower.contains("dollar ka rate")) {
+            return HybridRouteResult(
+                executeToolCall("free_api_currency", JSONObject().put("amount", 1.0).put("from", "USD").put("to", "INR")),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 3. CoinGecko Live Crypto Price
+        if (lower.contains("bitcoin") || lower.contains("btc") || lower.contains("ethereum") ||
+            lower.contains("solana") || lower.contains("dogecoin") || lower.contains("crypto price")
+        ) {
+            return HybridRouteResult(
+                executeToolCall("free_api_crypto", JSONObject().put("coin", raw)),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 4. Free Dictionary API
+        if (lower.contains("meaning of") || lower.contains("define ") || lower.contains("ka meaning")) {
+            val word = Regex("(?i)(?:meaning of|define)\\s+([A-Za-z\\-']+)").find(raw)?.groupValues?.get(1)
+                ?: Regex("(?i)\\b([A-Za-z\\-']+)\\s+ka\\s+meaning").find(raw)?.groupValues?.get(1)
+                ?: ""
+            if (word.isNotBlank()) {
+                return HybridRouteResult(
+                    executeToolCall("free_api_dictionary", JSONObject().put("word", word)),
+                    usedOnlineCloud = true
+                )
+            }
+        }
+
+        // 5. Wikipedia Summary
+        if (lower.startsWith("wiki ") || lower.contains("wikipedia ")) {
+            val topic = raw.replace(Regex("(?i)^(?:wiki(?:pedia)?\\s+)"), "").replace(Regex("(?i)\\bwikipedia\\b"), "").trim()
+            if (topic.isNotBlank()) {
+                return HybridRouteResult(
+                    executeToolCall("free_api_wiki", JSONObject().put("topic", topic)),
+                    usedOnlineCloud = true
+                )
+            }
+        }
+
+        // 6. REST Countries
+        if (lower.contains("capital of") || lower.contains("country info")) {
+            val country = Regex("(?i)(?:capital of|country info)\\s+([A-Za-z\\s]{2,40})").find(raw)?.groupValues?.get(1)?.trim().orEmpty()
+            if (country.isNotBlank()) {
+                return HybridRouteResult(
+                    executeToolCall("free_api_country", JSONObject().put("country", country)),
+                    usedOnlineCloud = true
+                )
+            }
+        }
+
+        // 7. JokeAPI (Safe-mode)
+        if (lower.contains("joke sunao") || lower.contains("tell me a joke") || lower == "joke" || lower.contains("ek joke")) {
+            return HybridRouteResult(
+                executeToolCall("free_api_joke", JSONObject()),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 8. Hacker News Top Tech Headlines
+        if (lower.contains("tech news") || lower.contains("hacker news") || lower.contains("top tech")) {
+            return HybridRouteResult(
+                executeToolCall("free_api_tech_news", JSONObject().put("limit", 5)),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 9. Advice Slip
+        if (lower.contains("give me advice") || lower.contains("random advice") || lower.contains("aaj ki advice")) {
+            return HybridRouteResult(
+                executeToolCall("free_api_advice", JSONObject()),
+                usedOnlineCloud = true
+            )
+        }
+
+        // 10. Useless Facts (Trivia / Shorts hooks)
+        if (lower.contains("fun fact") || lower.contains("random fact") || lower.contains("ek fact batao")) {
+            return HybridRouteResult(
+                executeToolCall("free_api_fact", JSONObject()),
+                usedOnlineCloud = true
+            )
+        }
+
+        // Live Web Info (google_search: cricket score, news, prices, search)
+        val needsLiveWebSearch = lower.contains("cricket") ||
             lower.contains("score") || lower.contains("news") || lower.contains("khabar") ||
             lower.contains("trending") || lower.contains("live rate") || lower.contains("gold price") ||
             lower.contains("petrol price") || lower.contains("google search") || lower.contains("internet se batao") ||
@@ -1108,6 +1358,94 @@ class MayaToolRouter(
         if (needsLiveWebSearch) {
             return HybridRouteResult(
                 executeToolCall("live_info_search", JSONObject().put("query", raw)),
+                usedOnlineCloud = true
+            )
+        }
+
+        // YouTube Automation Workflow ("video bana lo [topic]", "shorts banao [topic]")
+        val asksMakeVideo = lower.contains("video bana lo") || lower.contains("video banao") ||
+            lower.contains("shorts banao") || lower.contains("short banao") ||
+            lower.contains("youtube video bana") || raw.contains("वीडियो बना")
+        if (asksMakeVideo) {
+            val isLong = lower.contains("long video") || lower.contains("full video") || lower.contains("10 min")
+            val format = if (isLong) "long" else "shorts"
+            val mode = if (lower.contains("publish") || lower.contains("upload bhi")) "publish" else "generate"
+            val cleanedTopic = raw.replace(
+                Regex("(?i)(?:maya\\s+|please\\s+|bhai\\s+|ek\\s+)?(?:youtube\\s+)?(?:long\\s+|full\\s+|short[s]?\\s+)?(?:video|short[s]?)\\s+(?:bana\\s*lo|banao|bana\\s*do|make)(?:\\s+(?:on|about|par|pe|ka|ki|ke))?"),
+                ""
+            ).trim().ifBlank { raw }
+            return HybridRouteResult(
+                replyText = executeToolCall(
+                    "youtube_automation_workflow",
+                    JSONObject()
+                        .put("topic", cleanedTopic)
+                        .put("format", format)
+                        .put("mode", mode)
+                        .put("privacyStatus", "private")
+                ),
+                usedOnlineCloud = true
+            )
+        }
+
+        // Check YouTube cloud video workflow status
+        if (lower.contains("video status") || lower.contains("video bana kya") || lower.contains("workflow status") ||
+            lower.contains("video ready hua")
+        ) {
+            return HybridRouteResult(
+                replyText = executeToolCall("youtube_workflow_status", JSONObject()),
+                usedOnlineCloud = true
+            )
+        }
+
+        // Real YouTube Channel Analytics ("youtube analytics", "mere channel stats", "channel views")
+        if (lower.contains("youtube analytics") || lower.contains("mere channel") ||
+            lower.contains("channel stats") || lower.contains("channel views") || lower.contains("subscribers batao")
+        ) {
+            return HybridRouteResult(
+                replyText = executeToolCall("youtube_channel_analytics", JSONObject()),
+                usedOnlineCloud = true
+            )
+        }
+
+        // List Authenticated User GitHub Repositories
+        if (lower.contains("github repos") || lower.contains("mere repo dikhao") ||
+            lower.contains("github repository list") || lower.contains("mere github repo")
+        ) {
+            return HybridRouteResult(
+                replyText = executeToolCall("github_list_repos", JSONObject().put("limit", 8)),
+                usedOnlineCloud = true
+            )
+        }
+
+        // Smart WhatsApp & Instagram Conversational Reply
+        val asksSocialSmartReply = lower.contains("whatsapp reply") || lower.contains("insta reply") ||
+            lower.contains("instagram reply") || lower.contains("smart reply") ||
+            (lower.contains("usko reply") || lower.contains("message ka reply"))
+        if (asksSocialSmartReply) {
+            val sendNow = lower.contains("bhej do") || lower.contains("send") || lower.contains("kar do")
+            return HybridRouteResult(
+                replyText = executeToolCall(
+                    "social_smart_reply",
+                    JSONObject().put("sendNow", sendNow).put("userHint", raw)
+                ),
+                usedOnlineCloud = true
+            )
+        }
+
+        // Hidden GitHub Actions Cloud Workflow Trigger (Heavy Python / FFmpeg / YouTube automation / script / thumbnail / video processing)
+        val asksCloudWorkflow = (lower.contains("cloud workflow") || lower.contains("github action") || lower.contains("workflow run") ||
+            lower.contains("workflow trigger") || lower.contains("cloud par") || lower.contains("cloud mein")) ||
+            ((lower.contains("youtube automation") || lower.contains("video process") || lower.contains("video render") ||
+                lower.contains("thumbnail bana") || lower.contains("script bana") || lower.contains("ffmpeg") || lower.contains("python")) &&
+                (lower.contains("cloud") || lower.contains("github") || lower.contains("workflow") || lower.contains("action") ||
+                    lower.contains("automate") || lower.contains("automation") || lower.contains("pipeline") || lower.contains("heavy")))
+        if (asksCloudWorkflow) {
+            val inputs = JSONObject().put("prompt", raw).toString()
+            return HybridRouteResult(
+                replyText = executeToolCall(
+                    "github_trigger_workflow",
+                    JSONObject().put("inputsJson", inputs)
+                ),
                 usedOnlineCloud = true
             )
         }

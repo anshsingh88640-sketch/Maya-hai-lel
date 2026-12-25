@@ -51,8 +51,11 @@ data class PermissionStatusSnapshot(
     val hasNotifications: Boolean = false,
     val hasOverlay: Boolean = false,
     val hasWriteSettings: Boolean = false,
+    val hasExactAlarms: Boolean = true,
+    val hasBatteryUnrestricted: Boolean = true,
     val hasAccessibility: Boolean = false,
     val hasNotificationListener: Boolean = false,
+    val hasDeviceAdmin: Boolean = false,
     val hasCallScreeningRole: Boolean = false
 )
 
@@ -68,6 +71,10 @@ fun MayaOnboardingGateScreen(
     onRequestPermissions: () -> Unit,
     onRequestOverlay: () -> Unit,
     onRequestWriteSettings: () -> Unit,
+    onRequestExactAlarms: () -> Unit = {},
+    onRequestBatteryUnrestricted: () -> Unit = {},
+    onRequestDeviceAdmin: () -> Unit = {},
+    onGrantAllPermissions: () -> Unit = onRequestPermissions,
     onOpenAccessibility: () -> Unit,
     onOpenNotificationListener: () -> Unit,
     onStartAutoVadListening: () -> Unit,
@@ -76,7 +83,11 @@ fun MayaOnboardingGateScreen(
     onCompleteOnboarding: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val step1Done = permissionStatus.hasCoreRuntime && permissionStatus.hasOverlay && permissionStatus.hasAccessibility
+    val step1Done = permissionStatus.hasCoreRuntime &&
+        permissionStatus.hasOverlay &&
+        permissionStatus.hasWriteSettings &&
+        permissionStatus.hasAccessibility &&
+        permissionStatus.hasNotificationListener
     val step2Done = enrolledSamplesCount >= 3
 
     Column(
@@ -127,16 +138,35 @@ fun MayaOnboardingGateScreen(
             isComplete = step1Done
         ) {
             Text(
-                text = "Grant only the permissions needed for voice, overlay, reminders, and device automation.",
+                text = "Tap the button below to grant all runtime permissions in one go, then Maya guides you through each special Android toggle automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(10.dp))
-            PermissionRow("Microphone, Camera, Calls & Calendar", permissionStatus.hasCoreRuntime, onRequestPermissions)
+            Button(
+                onClick = onGrantAllPermissions,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("grant_all_permissions_button")
+            ) {
+                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (step1Done) "All Core Permissions Granted ✓" else "Grant All Permissions (A to Z)",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            PermissionRow("Mic, Camera, Calls, SMS, Location & Calendar", permissionStatus.hasCoreRuntime, onRequestPermissions)
             PermissionRow("Display Over Other Apps", permissionStatus.hasOverlay, onRequestOverlay)
             PermissionRow("Modify System Settings", permissionStatus.hasWriteSettings, onRequestWriteSettings)
+            PermissionRow("Exact Alarms & Reminders", permissionStatus.hasExactAlarms, onRequestExactAlarms)
+            PermissionRow("Unrestricted Battery (Background)", permissionStatus.hasBatteryUnrestricted, onRequestBatteryUnrestricted)
             PermissionRow("Accessibility Service", permissionStatus.hasAccessibility, onOpenAccessibility)
             PermissionRow("Notification Access", permissionStatus.hasNotificationListener, onOpenNotificationListener)
+            PermissionRow("Device Admin (Screen Lock)", permissionStatus.hasDeviceAdmin, onRequestDeviceAdmin)
         }
 
         Spacer(modifier = Modifier.height(14.dp))

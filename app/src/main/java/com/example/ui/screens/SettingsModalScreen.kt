@@ -88,8 +88,8 @@ import java.util.Locale
 
 /**
  * Clean, minimal, professional Settings screen.
- * Contains encrypted API Key Slots (collapsed & masked by default) strictly inside Settings,
- * and omits all GitHub, Code Editor, repo browser, and Termux UI buttons.
+ * Contains encrypted API Key Slots (collapsed & masked by default) and the secure
+ * GitHub PAT + default automation repo configuration with live connection test.
  */
 @Composable
 fun SettingsModalScreen(
@@ -118,6 +118,23 @@ fun SettingsModalScreen(
         huggingFaceKey: String,
         optionalInternalToken: String?
     ) -> Unit = { _, _, _, _, _ -> },
+    githubTestStatus: String? = null,
+    isTestingGitHub: Boolean = false,
+    githubRepos: List<com.example.github.GitHubRepoSummary> = emptyList(),
+    isFetchingGitHubRepos: Boolean = false,
+    onSaveGitHubConfig: (pat: String, repoSlug: String, workflowFile: String) -> Unit = { _, _, _ -> },
+    onTestGitHubConnection: (patDraft: String) -> Unit = {},
+    onFetchGitHubRepos: (patDraft: String) -> Unit = {},
+    onSelectGitHubRepo: (fullName: String) -> Unit = {},
+    youtubeApiKey: String = "",
+    youtubeClientId: String = "",
+    youtubeAccessToken: String = "",
+    youtubeStatus: String? = null,
+    isTestingYouTube: Boolean = false,
+    onConnectYouTubeGoogle: () -> Unit = {},
+    onSaveYouTubeApi: (apiKey: String, clientId: String, accessToken: String) -> Unit = { _, _, _ -> },
+    onTestYouTubeConnection: (apiKey: String, accessToken: String) -> Unit = { _, _ -> },
+    onGrantAllPermissions: () -> Unit = {},
     onRequestDeviceAdmin: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
@@ -470,6 +487,16 @@ fun SettingsModalScreen(
                     testTag = "enable_device_admin_button"
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onGrantAllPermissions,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_grant_all_permissions_button")
+                ) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Grant All Permissions (A to Z)", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = onOpenLaunchSetup,
                     shape = RoundedCornerShape(12.dp),
@@ -485,6 +512,31 @@ fun SettingsModalScreen(
             ApiKeySlotsSettingsCard(
                 settings = settings,
                 onSaveApiKeySlots = onSaveApiKeySlots
+            )
+
+            // 5c. Encrypted GitHub Personal Access Token (PAT) & Optional Auto-Detect Repo
+            GitHubAutomationSettingsCard(
+                settings = settings,
+                testStatus = githubTestStatus,
+                isTesting = isTestingGitHub,
+                repos = githubRepos,
+                isFetchingRepos = isFetchingGitHubRepos,
+                onSaveGitHubConfig = onSaveGitHubConfig,
+                onTestConnection = onTestGitHubConnection,
+                onFetchRepos = onFetchGitHubRepos,
+                onSelectRepo = onSelectGitHubRepo
+            )
+
+            // 5d. One-Tap Google OAuth YouTube Connect + Optional Manual Keys
+            YouTubeApiSettingsCard(
+                initialApiKey = youtubeApiKey,
+                initialClientId = youtubeClientId,
+                initialAccessToken = youtubeAccessToken,
+                statusText = youtubeStatus,
+                isTesting = isTestingYouTube,
+                onConnectWithGoogle = onConnectYouTubeGoogle,
+                onSave = onSaveYouTubeApi,
+                onTestAndLearn = onTestYouTubeConnection
             )
 
             // 6. Gaming Mode / Total Shutdown (Settings Only)
@@ -757,24 +809,6 @@ private fun ApiKeySlotsSettingsCard(
                         testTag = "hf_key_slot_1"
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SettingsToggleRow(
-                        title = "Show Optional Internal Token Field",
-                        subtitle = if (settings.hasGitHubToken) "Internal token configured (hidden & masked)" else "Hidden by default (internal config only)",
-                        checked = showOptionalInternalToken,
-                        onCheckedChange = { showOptionalInternalToken = it },
-                        testTag = "toggle_optional_internal_token"
-                    )
-
-                    AnimatedVisibility(visible = showOptionalInternalToken) {
-                        MaskedKeySlotField(
-                            label = "Optional Internal Token (Masked)",
-                            value = internalTokenDraft,
-                            onValueChange = { internalTokenDraft = it },
-                            testTag = "internal_optional_token_slot"
-                        )
-                    }
-
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(
                         onClick = {
@@ -783,7 +817,7 @@ private fun ApiKeySlotsSettingsCard(
                                 groqDrafts,
                                 openRouterDrafts,
                                 hfDraft,
-                                if (showOptionalInternalToken) internalTokenDraft else null
+                                null
                             )
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -793,6 +827,304 @@ private fun ApiKeySlotsSettingsCard(
                             .testTag("save_api_key_slots_button")
                     ) {
                         Text("Save API Key Slots", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubAutomationSettingsCard(
+    settings: MayaSettingsData,
+    testStatus: String?,
+    isTesting: Boolean,
+    repos: List<com.example.github.GitHubRepoSummary>,
+    isFetchingRepos: Boolean,
+    onSaveGitHubConfig: (pat: String, repoSlug: String, workflowFile: String) -> Unit,
+    onTestConnection: (patDraft: String) -> Unit,
+    onFetchRepos: (patDraft: String) -> Unit,
+    onSelectRepo: (fullName: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val initialRepoSlug = remember(settings.githubRepoOwner, settings.githubRepoName) {
+        if (settings.githubRepoOwner.isNotBlank() && settings.githubRepoName.isNotBlank()) {
+            "${settings.githubRepoOwner}/${settings.githubRepoName}"
+        } else {
+            ""
+        }
+    }
+    var patDraft by remember(settings.githubPat) { mutableStateOf(settings.githubPat) }
+    var repoSlugDraft by remember(initialRepoSlug) { mutableStateOf(initialRepoSlug) }
+    var workflowDraft by remember(settings.githubWorkflowFile) { mutableStateOf(settings.githubWorkflowFile) }
+
+    SettingsCard(title = "GitHub API Token & Cloud Repo", icon = Icons.Rounded.Key) {
+        Text(
+            text = "PAT encrypted locally via EncryptedSharedPreferences. Repo name zaroori nahi hai — PAT se Maya khud tumhare repos auto-detect kar legi!",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        MaskedKeySlotField(
+            label = "GitHub Personal Access Token (PAT)",
+            value = patDraft,
+            onValueChange = { patDraft = it },
+            testTag = "github_pat_input"
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = repoSlugDraft,
+            onValueChange = { repoSlugDraft = it },
+            label = { Text("Default Repo (Optional — Auto-detect with PAT)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("github_repo_slug_input")
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = workflowDraft,
+            onValueChange = { workflowDraft = it },
+            label = { Text("Default Workflow File (e.g., youtube-automation.yml)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("github_workflow_file_input")
+        )
+        if (!testStatus.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = testStatus,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (testStatus.contains("connected", ignoreCase = true) || testStatus.contains("✓")) {
+                    StatusGreen
+                } else {
+                    StatusAmber
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onSaveGitHubConfig(patDraft, repoSlugDraft, workflowDraft) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("save_github_config_button")
+            ) {
+                Text("Save", fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = { onTestConnection(patDraft) },
+                enabled = !isTesting,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(48.dp)
+                    .testTag("test_github_connection_button")
+            ) {
+                Text(if (isTesting) "Testing…" else "Test Connection")
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { onFetchRepos(patDraft) },
+            enabled = !isFetchingRepos,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("auto_detect_github_repos_button")
+        ) {
+            Text(if (isFetchingRepos) "Finding your repos…" else "Auto-Detect & Pick Repo from GitHub")
+        }
+        if (repos.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Tap any repo to set as default:",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                repos.take(8).forEach { repo ->
+                    val selected = repo.fullName.equals(repoSlugDraft, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) colors.primary else colors.outline.copy(alpha = 0.3f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                repoSlugDraft = repo.fullName
+                                onSelectRepo(repo.fullName)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = repo.fullName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) colors.primary else colors.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (repo.isPrivate) "Private" else "Public",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeApiSettingsCard(
+    initialApiKey: String,
+    initialClientId: String,
+    initialAccessToken: String,
+    statusText: String?,
+    isTesting: Boolean,
+    onConnectWithGoogle: () -> Unit,
+    onSave: (apiKey: String, clientId: String, accessToken: String) -> Unit,
+    onTestAndLearn: (apiKey: String, accessToken: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var apiKeyDraft by remember(initialApiKey) { mutableStateOf(initialApiKey) }
+    var clientIdDraft by remember(initialClientId) { mutableStateOf(initialClientId) }
+    var accessTokenDraft by remember(initialAccessToken) { mutableStateOf(initialAccessToken) }
+    var showManualFields by remember { mutableStateOf(false) }
+
+    SettingsCard(title = "YouTube OAuth & Channel Upload", icon = Icons.Rounded.AutoAwesome) {
+        Text(
+            text = "Ab manually token paste karne ki zaroorat nahi! Niche button dabao, Google account choose karo — Maya khud YouTube OAuth token lekar encrypted save kar legi aur channel stats learn karegi.",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Button(
+            onClick = onConnectWithGoogle,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("connect_youtube_google_button")
+        ) {
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Connect YouTube with Google (Auto Token)", fontWeight = FontWeight.SemiBold)
+        }
+        if (initialAccessToken.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "OAuth token saved securely on device ✓",
+                style = MaterialTheme.typography.labelSmall,
+                color = StatusGreen,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        if (!statusText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (statusText.contains("connected", ignoreCase = true) || statusText.contains("✓")) {
+                    StatusGreen
+                } else {
+                    StatusAmber
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showManualFields = !showManualFields }
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Manual Keys / Token (Optional)",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
+            )
+            Icon(
+                imageVector = if (showManualFields) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (showManualFields) "Hide manual YouTube keys" else "Show manual YouTube keys",
+                tint = colors.onSurfaceVariant
+            )
+        }
+        AnimatedVisibility(visible = showManualFields) {
+            Column {
+                Spacer(modifier = Modifier.height(6.dp))
+                MaskedKeySlotField(
+                    label = "YouTube Data API v3 Key",
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    testTag = "youtube_data_api_key_input"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                MaskedKeySlotField(
+                    label = "YouTube OAuth Client ID",
+                    value = clientIdDraft,
+                    onValueChange = { clientIdDraft = it },
+                    testTag = "youtube_oauth_client_id_input"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                MaskedKeySlotField(
+                    label = "YouTube OAuth Access Token",
+                    value = accessTokenDraft,
+                    onValueChange = { accessTokenDraft = it },
+                    testTag = "youtube_oauth_access_token_input"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onSave(apiKeyDraft, clientIdDraft, accessTokenDraft) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("save_youtube_api_button")
+                    ) {
+                        Text("Save", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { onTestAndLearn(apiKeyDraft, accessTokenDraft) },
+                        enabled = !isTesting,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(48.dp)
+                            .testTag("test_youtube_api_button")
+                    ) {
+                        Text(if (isTesting) "Checking…" else "Test & Learn Stats")
                     }
                 }
             }

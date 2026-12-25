@@ -1,0 +1,111 @@
+name: Maya YouTube Automation (darkzOGx/youtube-automation-agent)
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Video topic or prompt from Maya"
+        required: true
+        type: string
+      format:
+        description: "shorts or long"
+        required: false
+        default: "shorts"
+        type: choice
+        options:
+          - shorts
+          - long
+      mode:
+        description: "generate (artifact only) or publish (requires YouTube OAuth secrets)"
+        required: false
+        default: "generate"
+        type: choice
+        options:
+          - generate
+          - publish
+      privacy_status:
+        description: "Default YouTube privacy status if uploading"
+        required: false
+        default: "private"
+        type: choice
+        options:
+          - private
+          - unlisted
+          - public
+
+permissions:
+  contents: read
+
+jobs:
+  build-youtube-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Clone darkzOGx/youtube-automation-agent
+        run: |
+          git clone --depth 1 https://github.com/darkzOGx/youtube-automation-agent.git yt-agent
+          cd yt-agent
+          npm ci
+
+      - name: Configure agent environment from GitHub Secrets
+        working-directory: yt-agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          DEFAULT_PRIVACY_STATUS: ${{ inputs.privacy_status }}
+        run: |
+          {
+            [ -n "$GEMINI_API_KEY" ] && echo "GEMINI_API_KEY=$GEMINI_API_KEY"
+            [ -n "$OPENROUTER_API_KEY" ] && echo "OPENROUTER_API_KEY=$OPENROUTER_API_KEY"
+            [ -n "$OPENAI_API_KEY" ] && echo "OPENAI_API_KEY=$OPENAI_API_KEY"
+            [ -n "$ELEVENLABS_API_KEY" ] && echo "ELEVENLABS_API_KEY=$ELEVENLABS_API_KEY"
+            [ -n "$ELEVENLABS_VOICE_ID" ] && echo "ELEVENLABS_VOICE_ID=$ELEVENLABS_VOICE_ID"
+            [ -n "$YOUTUBE_CLIENT_ID" ] && echo "YOUTUBE_CLIENT_ID=$YOUTUBE_CLIENT_ID"
+            [ -n "$YOUTUBE_CLIENT_SECRET" ] && echo "YOUTUBE_CLIENT_SECRET=$YOUTUBE_CLIENT_SECRET"
+            echo "DEFAULT_PRIVACY_STATUS=${DEFAULT_PRIVACY_STATUS:-private}"
+          } > .env
+
+      - name: Run video generation pipeline
+        working-directory: yt-agent
+        env:
+          TOPIC: ${{ inputs.topic }}
+          FORMAT: ${{ inputs.format }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          mkdir -p ../maya_output
+          echo "{\"topic\":\"$TOPIC\",\"format\":\"$FORMAT\",\"mode\":\"$MODE\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > ../maya_output/run_meta.json
+          echo "Running youtube-automation-agent for topic: $TOPIC ($FORMAT, mode=$MODE)"
+          # NOTE: Review darkzOGx/youtube-automation-agent package.json scripts for your preferred CLI command.
+          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.generate ? 0 : 1)"; then
+            npm run generate -- --topic "$TOPIC" --format "$FORMAT" || cp -r output/. ../maya_output/ 2>/dev/null || true
+          else
+            npm run demo -- --topic "$TOPIC" || true
+          fi
+          cp -r output/. ../maya_output/ 2>/dev/null || true
+          ls -la ../maya_output
+
+      - name: Upload generated video & metadata artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: maya-youtube-output
+          path: maya_output/
+          retention-days: 7

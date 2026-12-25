@@ -1,24 +1,29 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.app.AlarmManager
 import android.app.role.RoleManager
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,7 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -55,7 +62,6 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MayaViewModel by viewModels()
     private var resumeTickState = mutableIntStateOf(0)
-    private var packageInstallReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -70,7 +76,6 @@ class MainActivity : ComponentActivity() {
         }
 
         viewModel.bootAssistantFromUserLaunch()
-        registerTermuxInstallReceiver()
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -102,10 +107,14 @@ class MainActivity : ComponentActivity() {
                 val moneyLedger = remember(recentExpenses, businessClients, businessProducts, businessOpportunities, businessAffiliates) {
                     viewModel.buildCurrentMoneyLedger(recentExpenses)
                 }
-                val termuxStatus by viewModel.termuxStatus.collectAsStateWithLifecycle()
-                val termuxHistory by viewModel.termuxHistory.collectAsStateWithLifecycle()
-                val termuxAutoSetupState by viewModel.termuxAutoSetupState.collectAsStateWithLifecycle()
-                val termuxDependencies by viewModel.termuxDependencies.collectAsStateWithLifecycle()
+                val githubTestStatus by viewModel.githubTestStatus.collectAsStateWithLifecycle()
+                val isTestingGitHub by viewModel.isTestingGitHub.collectAsStateWithLifecycle()
+                val githubRepos by viewModel.githubRepos.collectAsStateWithLifecycle()
+                val isFetchingGitHubRepos by viewModel.isFetchingGitHubRepos.collectAsStateWithLifecycle()
+                val youtubeTestStatus by viewModel.youtubeTestStatus.collectAsStateWithLifecycle()
+                val isTestingYouTube by viewModel.isTestingYouTube.collectAsStateWithLifecycle()
+                val githubSkillImportLog by viewModel.githubSkillImportLog.collectAsStateWithLifecycle()
+                val isImportingGitHubSkill by viewModel.isImportingGitHubSkill.collectAsStateWithLifecycle()
                 val evaluatedRepos by viewModel.evaluatedRepos.collectAsStateWithLifecycle()
                 val selfUpgradePlans by viewModel.selfUpgradePlans.collectAsStateWithLifecycle()
                 val workspaceHealth by viewModel.workspaceHealth.collectAsStateWithLifecycle()
@@ -139,6 +148,92 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                var autoContinueSpecialPerms by remember { mutableIntStateOf(0) }
+
+                val settingsReturnLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) {
+                    permRefreshTick++
+                }
+
+                val requestExactAlarmPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching {
+                            settingsReturnLauncher.launch(
+                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
+                            )
+                        }
+                    }
+                    Unit
+                }
+
+                val requestIgnoreBatteryOpt = {
+                    runCatching {
+                        settingsReturnLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }.onFailure {
+                        runCatching {
+                            settingsReturnLauncher.launch(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                            )
+                        }
+                    }
+                    Unit
+                }
+
+                val isDeviceAdminActive = remember(permRefreshTick, resumeTick, uiState.showSettings, uiState.showPermissionOnboarding) {
+                    MayaDeviceAdminReceiver.isDeviceAdminActive(this@MainActivity)
+                }
+
+                val requestDeviceAdmin = {
+                    runCatching {
+                        settingsReturnLauncher.launch(
+                            MayaDeviceAdminReceiver.createEnableDeviceAdminIntent(this@MainActivity)
+                        )
+                    }
+                    Unit
+                }
+
+                val openNextSpecialPermission = {
+                    when {
+                        !Settings.canDrawOverlays(this@MainActivity) -> {
+                            Toast.makeText(this@MainActivity, "Overlay permission ON kar do ✨", Toast.LENGTH_SHORT).show()
+                            settingsReturnLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                            )
+                        }
+                        !Settings.System.canWrite(this@MainActivity) -> {
+                            Toast.makeText(this@MainActivity, "Modify System Settings ON kar do ✨", Toast.LENGTH_SHORT).show()
+                            settingsReturnLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
+                            )
+                        }
+                        !hasExactAlarmPermission() -> {
+                            Toast.makeText(this@MainActivity, "Exact Alarms permission ON kar do ✨", Toast.LENGTH_SHORT).show()
+                            requestExactAlarmPermission()
+                        }
+                        !isBatteryOptimizationIgnored() -> {
+                            Toast.makeText(this@MainActivity, "Battery Unrestricted allow kar do ✨", Toast.LENGTH_SHORT).show()
+                            requestIgnoreBatteryOpt()
+                        }
+                        MayaAccessibilityService.instance == null -> {
+                            Toast.makeText(this@MainActivity, "Maya Accessibility Service ON kar do ✨", Toast.LENGTH_SHORT).show()
+                            runCatching { settingsReturnLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        }
+                        MayaNotificationListener.instance == null -> {
+                            Toast.makeText(this@MainActivity, "Maya Notification Access ON kar do ✨", Toast.LENGTH_SHORT).show()
+                            runCatching { settingsReturnLauncher.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                        }
+                        !MayaDeviceAdminReceiver.isDeviceAdminActive(this@MainActivity) -> {
+                            Toast.makeText(this@MainActivity, "Device Admin Lock enable kar do ✨", Toast.LENGTH_SHORT).show()
+                            requestDeviceAdmin()
+                        }
+                        else -> {
+                            Toast.makeText(this@MainActivity, "Saari A-to-Z permissions granted hain! 🎉", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    Unit
+                }
+
                 val runtimePermissionsLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) {
@@ -147,21 +242,71 @@ class MainActivity : ComponentActivity() {
                         viewModel.startAssistantServiceSafe()
                         viewModel.wakeMicrophone()
                     }
+                    if (autoContinueSpecialPerms > 0) {
+                        autoContinueSpecialPerms = 0
+                        openNextSpecialPermission()
+                    }
                 }
 
-                val settingsReturnLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.StartActivityForResult()
-                ) {
-                    permRefreshTick++
-                    viewModel.onTermuxPackageChanged()
+                val youtubeAuthLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { activityResult ->
+                    if (activityResult.resultCode == Activity.RESULT_OK && activityResult.data != null) {
+                        runCatching {
+                            val authResult = Identity.getAuthorizationClient(this@MainActivity)
+                                .getAuthorizationResultFromIntent(activityResult.data!!)
+                            val token = authResult.accessToken
+                            if (!token.isNullOrBlank()) {
+                                viewModel.onYouTubeOAuthTokenReceived(token)
+                            } else {
+                                viewModel.onYouTubeOAuthError("Google OAuth access token nahi mila. Console scopes check karein.")
+                            }
+                        }.onFailure { err ->
+                            viewModel.onYouTubeOAuthError("YouTube OAuth error: ${err.message ?: "unknown"}")
+                        }
+                    } else {
+                        viewModel.onYouTubeOAuthError("Google YouTube connect cancel ho gaya.")
+                    }
                 }
 
-                val runCommandPermLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.RequestPermission()
-                ) {
-                    permRefreshTick++
-                    viewModel.refreshTermuxStatus()
-                    viewModel.onTermuxPackageChanged()
+                val connectYouTubeWithGoogle = {
+                    val requestedScopes = listOf(
+                        Scope("https://www.googleapis.com/auth/youtube.readonly"),
+                        Scope("https://www.googleapis.com/auth/youtube.upload"),
+                        Scope("https://www.googleapis.com/auth/yt-analytics.readonly")
+                    )
+                    val request = AuthorizationRequest.builder()
+                        .setRequestedScopes(requestedScopes)
+                        .build()
+                    Identity.getAuthorizationClient(this@MainActivity)
+                        .authorize(request)
+                        .addOnSuccessListener { result ->
+                            if (result.hasResolution()) {
+                                val pi = result.pendingIntent
+                                if (pi != null) {
+                                    runCatching {
+                                        youtubeAuthLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                    }.onFailure { err ->
+                                        viewModel.onYouTubeOAuthError("Consent screen open nahi hua: ${err.message ?: "error"}")
+                                    }
+                                } else {
+                                    viewModel.onYouTubeOAuthError("Google consent intent unavailable.")
+                                }
+                            } else {
+                                val token = result.accessToken
+                                if (!token.isNullOrBlank()) {
+                                    viewModel.onYouTubeOAuthTokenReceived(token)
+                                } else {
+                                    viewModel.onYouTubeOAuthError("Token empty aaya — Google Cloud mein Android OAuth client + SHA-1 check karein.")
+                                }
+                            }
+                        }
+                        .addOnFailureListener { err ->
+                            viewModel.onYouTubeOAuthError(
+                                "Google OAuth fail hua: ${err.message ?: "check SHA-1 & YouTube APIs in Google Cloud Console"}"
+                            )
+                        }
+                    Unit
                 }
 
                 val pickStudyPhotosLauncher = rememberLauncherForActivityResult(
@@ -195,14 +340,17 @@ class MainActivity : ComponentActivity() {
                         hasNotifications = hasNotificationPermission(),
                         hasOverlay = Settings.canDrawOverlays(this@MainActivity),
                         hasWriteSettings = Settings.System.canWrite(this@MainActivity),
+                        hasExactAlarms = hasExactAlarmPermission(),
+                        hasBatteryUnrestricted = isBatteryOptimizationIgnored(),
                         hasAccessibility = MayaAccessibilityService.instance != null,
                         hasNotificationListener = MayaNotificationListener.instance != null,
+                        hasDeviceAdmin = MayaDeviceAdminReceiver.isDeviceAdminActive(this@MainActivity),
                         hasCallScreeningRole = hasCallScreeningRoleGranted()
                     )
                 }
 
-                val requestCorePermissions = {
-                    val toRequest = buildList {
+                val allRuntimePermissionsArray = remember {
+                    buildList {
                         add(Manifest.permission.RECORD_AUDIO)
                         add(Manifest.permission.CAMERA)
                         add(Manifest.permission.READ_CONTACTS)
@@ -214,13 +362,27 @@ class MainActivity : ComponentActivity() {
                         add(Manifest.permission.READ_SMS)
                         add(Manifest.permission.RECEIVE_SMS)
                         add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        add(Manifest.permission.ACCESS_COARSE_LOCATION)
                         add(Manifest.permission.READ_CALENDAR)
                         add(Manifest.permission.WRITE_CALENDAR)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             add(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }.toTypedArray()
-                    runtimePermissionsLauncher.launch(toRequest)
+                }
+
+                val requestCorePermissions = {
+                    autoContinueSpecialPerms = 0
+                    runtimePermissionsLauncher.launch(allRuntimePermissionsArray)
+                }
+
+                val grantAllPermissions = {
+                    if (!hasAllCoreRuntimePermissions()) {
+                        autoContinueSpecialPerms = 1
+                        runtimePermissionsLauncher.launch(allRuntimePermissionsArray)
+                    } else {
+                        openNextSpecialPermission()
+                    }
                 }
 
                 val requestOverlayPermission = {
@@ -245,21 +407,15 @@ class MainActivity : ComponentActivity() {
                     Unit
                 }
 
-                val isDeviceAdminActive = remember(permRefreshTick, resumeTick, uiState.showSettings) {
-                    MayaDeviceAdminReceiver.isDeviceAdminActive(this@MainActivity)
-                }
-
-                val requestDeviceAdmin = {
-                    runCatching {
-                        settingsReturnLauncher.launch(
-                            MayaDeviceAdminReceiver.createEnableDeviceAdminIntent(this@MainActivity)
-                        )
-                    }
-                    Unit
-                }
+                var hasAutoPromptedOnLaunch by rememberSaveable { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     permRefreshTick++
+                    if (!hasAutoPromptedOnLaunch && !hasAllCoreRuntimePermissions()) {
+                        hasAutoPromptedOnLaunch = true
+                        autoContinueSpecialPerms = 0
+                        runtimePermissionsLauncher.launch(allRuntimePermissionsArray)
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -411,36 +567,17 @@ class MainActivity : ComponentActivity() {
                             onDeleteBusinessOpportunity = viewModel::deleteBusinessOpportunity,
                             onAddBusinessAffiliate = viewModel::addBusinessAffiliate,
                             onDeleteBusinessAffiliate = viewModel::deleteBusinessAffiliate,
-                            termuxStatus = termuxStatus,
-                            termuxHistory = termuxHistory,
-                            termuxAutoSetupState = termuxAutoSetupState,
-                            termuxDependencies = termuxDependencies,
                             evaluatedRepos = evaluatedRepos,
                             selfUpgradePlans = selfUpgradePlans,
                             workspaceHealth = workspaceHealth,
                             dailyReport = latestDailyReport,
                             taskHistoryRecords = taskHistoryRecords,
                             historyQueryReply = historyQueryReply,
-                            onRefreshTermux = viewModel::refreshTermuxStatus,
-                            onInstallTermuxOfficial = viewModel::openTermuxInstall,
-                            onGenerateTermuxScript = viewModel::generateTermuxSetupScript,
-                            onRunTermuxCommand = viewModel::runTermuxCommand,
-                            onRunTermuxAutoSetup = viewModel::runOneClickTermuxSetup,
-                            onResetTermuxAutoSetup = viewModel::resetTermuxAutoSetup,
-                            onOpenUnknownAppsSettings = viewModel::openInstallUnknownAppsSettings,
-                            onRequestRunCommandPermission = {
-                                runCatching {
-                                    runCommandPermLauncher.launch(com.example.termux.TermuxBridge.PERM_RUN_COMMAND)
-                                }.onFailure {
-                                    viewModel.copyTermuxExternalAppsSnippet()
-                                }
-                            },
-                            onLaunchTermuxApp = viewModel::launchTermuxApp,
-                            onCopyExternalAppsSnippet = viewModel::copyTermuxExternalAppsSnippet,
-                            onUpdateGitIdentity = viewModel::updateTermuxGitIdentity,
-                            onToggleIncludeApiAddon = viewModel::setIncludeTermuxApiAddon,
-                            onRequestInstallDependency = viewModel::requestInstallTermuxDependency,
-                            onResetDependencyRetries = viewModel::resetTermuxDependencyRetries,
+                            githubSkillImportLog = githubSkillImportLog,
+                            isImportingGitHubSkill = isImportingGitHubSkill,
+                            onImportSkillFromGitHub = viewModel::importSkillFromGitHubRepo,
+                            onDeleteSkill = viewModel::deleteSkill,
+                            onExportSkillsBackup = viewModel::exportSkillsLibraryBackup,
                             onInspectRepoUrl = viewModel::inspectGitHubRepo,
                             onRequestRepoIntegration = viewModel::requestRepoIntegration,
                             onToggleRepoDisabled = viewModel::toggleRepoDisabled,
@@ -507,6 +644,23 @@ class MainActivity : ComponentActivity() {
                             onClearAutoUnlockPin = viewModel::clearAutoUnlockPin,
                             onSaveEmergencyContact = viewModel::saveEmergencyContact,
                             onSaveApiKeySlots = viewModel::saveApiKeySlots,
+                            githubTestStatus = githubTestStatus,
+                            isTestingGitHub = isTestingGitHub,
+                            githubRepos = githubRepos,
+                            isFetchingGitHubRepos = isFetchingGitHubRepos,
+                            onSaveGitHubConfig = viewModel::saveGitHubConfig,
+                            onTestGitHubConnection = viewModel::testGitHubConnection,
+                            onFetchGitHubRepos = viewModel::fetchMyGitHubRepos,
+                            onSelectGitHubRepo = viewModel::selectDefaultGitHubRepo,
+                            youtubeApiKey = viewModel.youTubeApiClient.getSavedDataApiKey(),
+                            youtubeClientId = viewModel.youTubeApiClient.getSavedOAuthClientId(),
+                            youtubeAccessToken = viewModel.youTubeApiClient.getSavedOAuthAccessToken(),
+                            youtubeStatus = youtubeTestStatus,
+                            isTestingYouTube = isTestingYouTube,
+                            onConnectYouTubeGoogle = connectYouTubeWithGoogle,
+                            onSaveYouTubeApi = viewModel::saveYouTubeApiSettings,
+                            onTestYouTubeConnection = viewModel::testYouTubeAndLearnAnalytics,
+                            onGrantAllPermissions = grantAllPermissions,
                             onRequestDeviceAdmin = requestDeviceAdmin,
                             onOpenAccessibilitySettings = openAccessibilitySettings,
                             onOpenNotificationListenerSettings = openNotificationListenerSettings,
@@ -529,6 +683,10 @@ class MainActivity : ComponentActivity() {
                             onRequestPermissions = requestCorePermissions,
                             onRequestOverlay = requestOverlayPermission,
                             onRequestWriteSettings = requestWriteSettingsPermission,
+                            onRequestExactAlarms = requestExactAlarmPermission,
+                            onRequestBatteryUnrestricted = requestIgnoreBatteryOpt,
+                            onRequestDeviceAdmin = requestDeviceAdmin,
+                            onGrantAllPermissions = grantAllPermissions,
                             onOpenAccessibility = openAccessibilitySettings,
                             onOpenNotificationListener = openNotificationListenerSettings,
                             onStartAutoVadListening = viewModel::startAutoVadEnrollment,
@@ -566,7 +724,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTickState.intValue++
-        viewModel.onTermuxPackageChanged()
         if (!com.example.data.SecurePreferencesRepository(applicationContext).isManuallyKilledSync()) {
             viewModel.hideFloatingOverlay()
             MayaAssistantService.dispatchAction(
@@ -575,37 +732,6 @@ class MainActivity : ComponentActivity() {
                 "foreground"
             )
             MayaEdgeOverlayService.startIfEnabled(this)
-        }
-    }
-
-    override fun onDestroy() {
-        packageInstallReceiver?.let {
-            runCatching { unregisterReceiver(it) }
-            packageInstallReceiver = null
-        }
-        super.onDestroy()
-    }
-
-    private fun registerTermuxInstallReceiver() {
-        if (packageInstallReceiver != null) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addDataScheme("package")
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val pkg = intent?.data?.schemeSpecificPart ?: return
-                if (pkg == com.example.termux.TermuxBridge.TERMUX_PACKAGE ||
-                    pkg == com.example.termux.TermuxBridge.TERMUX_API_PACKAGE
-                ) {
-                    viewModel.onTermuxPackageChanged(pkg)
-                }
-            }
-        }
-        packageInstallReceiver = receiver
-        runCatching {
-            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
     }
 
@@ -651,9 +777,14 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.CALL_PHONE)
             add(Manifest.permission.READ_PHONE_STATE)
             add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
             add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            add(Manifest.permission.READ_CALENDAR)
+            add(Manifest.permission.WRITE_CALENDAR)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -668,5 +799,16 @@ class MainActivity : ComponentActivity() {
         val rm = getSystemService(RoleManager::class.java) ?: return false
         return !rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) ||
             rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+    }
+
+    private fun hasExactAlarmPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val am = getSystemService(AlarmManager::class.java) ?: return true
+        return am.canScheduleExactAlarms()
+    }
+
+    private fun isBatteryOptimizationIgnored(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
     }
 }

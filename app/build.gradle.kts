@@ -403,6 +403,7 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
+  implementation(libs.play.services.auth)
   implementation(libs.retrofit)
 
   // Apache POI Full (.docx & .xlsx) + XMLBeans + Commons Compress + Android StAX

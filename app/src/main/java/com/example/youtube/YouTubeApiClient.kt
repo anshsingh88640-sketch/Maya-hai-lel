@@ -1,0 +1,300 @@
+package com.example.youtube
+
+import com.example.data.SecurePreferencesRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class YouTubeChannelAnalytics(
+    val success: Boolean,
+    val channelTitle: String = "",
+    val subscriberCount: Long = 0L,
+    val viewCount: Long = 0L,
+    val videoCount: Long = 0L,
+    val topRecentTitles: List<String> = emptyList(),
+    val summaryMessage: String
+)
+
+data class YouTubeUploadResult(
+    val success: Boolean,
+    val videoId: String = "",
+    val videoUrl: String = "",
+    val message: String
+)
+
+/**
+ * Real YouTube Data API v3 Client (`YouTubeApiClient`).
+ *
+ * Security invariants:
+ * - Reads `yt_data_api_key`, `yt_oauth_client_id`, and `yt_oauth_access_token` strictly from `EncryptedSharedPreferences`.
+ * - Communicates strictly over HTTPS with `www.googleapis.com`.
+ * - Never hardcodes or logs API keys / OAuth tokens.
+ * - Zero mock analytics or fake upload successes — surfaces real HTTP status errors in Hinglish/English.
+ */
+class YouTubeApiClient(
+    private val prefsRepo: SecurePreferencesRepository,
+    private val baseApiUrl: String = DEFAULT_API_BASE_URL,
+    private val uploadBaseUrl: String = DEFAULT_UPLOAD_BASE_URL,
+    private val client: OkHttpClient = defaultClient()
+) {
+    companion object {
+        const val DEFAULT_API_BASE_URL = "https://www.googleapis.com/youtube/v3"
+        const val DEFAULT_UPLOAD_BASE_URL = "https://www.googleapis.com/upload/youtube/v3"
+
+        const val SLOT_DATA_API_KEY = "yt_data_api_key"
+        const val SLOT_OAUTH_CLIENT_ID = "yt_oauth_client_id"
+        const val SLOT_OAUTH_ACCESS_TOKEN = "yt_oauth_access_token"
+        const val SLOT_CACHED_ANALYTICS = "yt_last_analytics_summary"
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        private fun encode(v: String): String =
+            URLEncoder.encode(v.trim(), StandardCharsets.UTF_8.name())
+    }
+
+    private val apiRoot = baseApiUrl.trimEnd('/')
+    private val uploadRoot = uploadBaseUrl.trimEnd('/')
+
+    fun saveCredentials(dataApiKey: String, oauthClientId: String, oauthAccessToken: String) {
+        prefsRepo.saveEncryptedCustomSecret(SLOT_DATA_API_KEY, dataApiKey.trim())
+        prefsRepo.saveEncryptedCustomSecret(SLOT_OAUTH_CLIENT_ID, oauthClientId.trim())
+        prefsRepo.saveEncryptedCustomSecret(SLOT_OAUTH_ACCESS_TOKEN, oauthAccessToken.trim())
+    }
+
+    fun getSavedDataApiKey(): String = prefsRepo.getEncryptedCustomSecret(SLOT_DATA_API_KEY)
+    fun getSavedOAuthClientId(): String = prefsRepo.getEncryptedCustomSecret(SLOT_OAUTH_CLIENT_ID)
+    fun getSavedOAuthAccessToken(): String = prefsRepo.getEncryptedCustomSecret(SLOT_OAUTH_ACCESS_TOKEN)
+    fun getCachedAnalyticsSummary(): String = prefsRepo.getEncryptedCustomSecret(SLOT_CACHED_ANALYTICS)
+
+    /**
+     * Fetches real YouTube channel statistics & recent uploads.
+     * Uses OAuth Access Token for private `mine=true` analytics, or falls back to Data API Key if a channel ID is supplied.
+     */
+    suspend fun fetchChannelAnalytics(
+        channelId: String = "",
+        overrideAccessToken: String? = null,
+        overrideApiKey: String? = null
+    ): YouTubeChannelAnalytics = withContext(Dispatchers.IO) {
+        val token = (overrideAccessToken ?: getSavedOAuthAccessToken()).trim()
+        val apiKey = (overrideApiKey ?: getSavedDataApiKey()).trim()
+
+        if (token.isEmpty() && apiKey.isEmpty()) {
+            return@withContext YouTubeChannelAnalytics(
+                success = false,
+                summaryMessage = "Settings mein YouTube Data API Key ya OAuth Access Token save karein."
+            )
+        }
+
+        val url = when {
+            token.isNotEmpty() -> "$apiRoot/channels?part=snippet,statistics,contentDetails&mine=true"
+            channelId.isNotBlank() -> "$apiRoot/channels?part=snippet,statistics,contentDetails&id=${encode(channelId)}&key=${encode(apiKey)}"
+            else -> "$apiRoot/search?part=snippet&maxResults=3&q=youtube+automation&type=video&key=${encode(apiKey)}"
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .header("User-Agent", "MayaAI-Android")
+            .apply { if (token.isNotEmpty()) header("Authorization", "Bearer $token") }
+            .build()
+
+        try {
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    val hint = when (res.code) {
+                        401 -> "YouTube OAuth token expire/invalid hai (HTTP 401)."
+                        403 -> "YouTube API quota khatam ya permission denied (HTTP 403)."
+                        404 -> "Channel nahi mila (HTTP 404)."
+                        else -> "YouTube API error (HTTP ${res.code})."
+                    }
+                    return@withContext YouTubeChannelAnalytics(success = false, summaryMessage = hint)
+                }
+
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return@withContext YouTubeChannelAnalytics(false, summaryMessage = "Invalid YouTube API response.")
+
+                // Public API-key-only check path when no channelId / OAuth token is given
+                if (token.isEmpty() && channelId.isBlank()) {
+                    val items = json.optJSONArray("items") ?: JSONArray()
+                    val titles = (0 until minOf(3, items.length())).mapNotNull { idx ->
+                        items.optJSONObject(idx)?.optJSONObject("snippet")?.optString("title")?.takeIf { it.isNotBlank() }
+                    }
+                    val msg = "YouTube Data API Key connected ✓ Public research ready (${titles.size} sample results). Private channel stats & upload ke liye OAuth Access Token add karein."
+                    return@withContext YouTubeChannelAnalytics(
+                        success = true,
+                        topRecentTitles = titles,
+                        summaryMessage = msg
+                    )
+                }
+
+                val item = json.optJSONArray("items")?.optJSONObject(0)
+                    ?: return@withContext YouTubeChannelAnalytics(false, summaryMessage = "Is token/ID par koi YouTube channel nahi mila.")
+
+                val title = item.optJSONObject("snippet")?.optString("title").orEmpty().ifBlank { "My Channel" }
+                val stats = item.optJSONObject("statistics") ?: JSONObject()
+                val subs = stats.optString("subscriberCount").toLongOrNull() ?: 0L
+                val views = stats.optString("viewCount").toLongOrNull() ?: 0L
+                val videos = stats.optString("videoCount").toLongOrNull() ?: 0L
+
+                val uploadsPlaylistId = item.optJSONObject("contentDetails")
+                    ?.optJSONObject("relatedPlaylists")
+                    ?.optString("uploads")
+                    .orEmpty()
+
+                val recentTitles = if (uploadsPlaylistId.isNotBlank() && (token.isNotEmpty() || apiKey.isNotEmpty())) {
+                    fetchRecentUploadTitles(uploadsPlaylistId, token, apiKey)
+                } else emptyList()
+
+                val summary = buildString {
+                    append("$title: ")
+                    append("${String.format(Locale.US, "%,d", subs)} subscribers, ")
+                    append("${String.format(Locale.US, "%,d", views)} total views, ")
+                    append("${String.format(Locale.US, "%,d", videos)} videos.")
+                    if (recentTitles.isNotEmpty()) {
+                        append(" Recent: ${recentTitles.take(3).joinToString(" | ")}.")
+                    }
+                }
+                prefsRepo.saveEncryptedCustomSecret(SLOT_CACHED_ANALYTICS, summary.take(500))
+
+                YouTubeChannelAnalytics(
+                    success = true,
+                    channelTitle = title,
+                    subscriberCount = subs,
+                    viewCount = views,
+                    videoCount = videos,
+                    topRecentTitles = recentTitles,
+                    summaryMessage = "YouTube Connected ✓ $summary"
+                )
+            }
+        } catch (_: SocketTimeoutException) {
+            YouTubeChannelAnalytics(false, summaryMessage = "YouTube API timeout ho gaya — internet check karein.")
+        } catch (_: IOException) {
+            YouTubeChannelAnalytics(false, summaryMessage = "Offline ya YouTube API unreachable hai.")
+        } catch (err: Exception) {
+            YouTubeChannelAnalytics(false, summaryMessage = "YouTube API error: ${err.message ?: "unknown"}")
+        }
+    }
+
+    /**
+     * Real multipart upload to YouTube Data API v3 (`upload/youtube/v3/videos`).
+     * Requires an authorized OAuth Access Token with `youtube.upload` scope.
+     */
+    suspend fun uploadVideoMultipart(
+        videoFile: File,
+        title: String,
+        description: String,
+        tags: List<String> = emptyList(),
+        privacyStatus: String = "private"
+    ): YouTubeUploadResult = withContext(Dispatchers.IO) {
+        val token = getSavedOAuthAccessToken()
+        if (token.isEmpty()) {
+            return@withContext YouTubeUploadResult(
+                success = false,
+                message = "Video upload ke liye Settings mein YouTube OAuth Access Token (youtube.upload scope) save karein."
+            )
+        }
+        if (!videoFile.exists() || !videoFile.canRead() || videoFile.length() == 0L) {
+            return@withContext YouTubeUploadResult(false, message = "Video file missing ya unreadable hai.")
+        }
+
+        val allowedPrivacy = if (privacyStatus in setOf("private", "unlisted", "public")) privacyStatus else "private"
+        val metadata = JSONObject()
+            .put(
+                "snippet",
+                JSONObject()
+                    .put("title", title.trim().take(100).ifBlank { "Maya AI Video" })
+                    .put("description", description.trim().take(4800))
+                    .put("tags", JSONArray(tags.take(15)))
+                    .put("categoryId", "28")
+            )
+            .put("status", JSONObject().put("privacyStatus", allowedPrivacy))
+            .toString()
+
+        val multipartBody = MultipartBody.Builder()
+            .setType("multipart/related".toMediaType())
+            .addPart(metadata.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .addPart(videoFile.asRequestBody("video/*".toMediaType()))
+            .build()
+
+        val req = Request.Builder()
+            .url("$uploadRoot/videos?uploadType=multipart&part=snippet,status")
+            .post(multipartBody)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .header("User-Agent", "MayaAI-Android")
+            .build()
+
+        try {
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    return@withContext YouTubeUploadResult(
+                        success = false,
+                        message = "YouTube upload fail hua (HTTP ${res.code}). OAuth token scope check karein."
+                    )
+                }
+                val id = runCatching { JSONObject(raw).optString("id") }.getOrDefault("")
+                if (id.isBlank()) {
+                    return@withContext YouTubeUploadResult(false, message = "Upload response mein video ID nahi mili.")
+                }
+                val url = "https://youtu.be/$id"
+                YouTubeUploadResult(
+                    success = true,
+                    videoId = id,
+                    videoUrl = url,
+                    message = "Haan bhai, video YouTube ($allowedPrivacy) pe upload ho gaya! $url"
+                )
+            }
+        } catch (_: SocketTimeoutException) {
+            YouTubeUploadResult(false, message = "YouTube upload timeout ho gaya — connection check karein.")
+        } catch (_: IOException) {
+            YouTubeUploadResult(false, message = "Offline ya network issue — video upload nahi hua.")
+        } catch (err: Exception) {
+            YouTubeUploadResult(false, message = "YouTube upload error: ${err.message ?: "unknown"}")
+        }
+    }
+
+    private fun fetchRecentUploadTitles(playlistId: String, token: String, apiKey: String): List<String> {
+        val url = if (token.isNotEmpty()) {
+            "$apiRoot/playlistItems?part=snippet&maxResults=5&playlistId=${encode(playlistId)}"
+        } else {
+            "$apiRoot/playlistItems?part=snippet&maxResults=5&playlistId=${encode(playlistId)}&key=${encode(apiKey)}"
+        }
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .header("User-Agent", "MayaAI-Android")
+            .apply { if (token.isNotEmpty()) header("Authorization", "Bearer $token") }
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return emptyList()
+                val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("items") ?: return emptyList()
+                (0 until arr.length()).mapNotNull { idx ->
+                    arr.optJSONObject(idx)?.optJSONObject("snippet")?.optString("title")?.takeIf { it.isNotBlank() }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}

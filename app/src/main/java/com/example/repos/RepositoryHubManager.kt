@@ -21,7 +21,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 enum class RepoTargetRuntime(val label: String) {
-    TERMUX_OR_BACKEND("Termux / Python Backend"),
+    CLOUD_OR_BACKEND("GitHub Actions / Cloud Backend"),
     CATALOG_REFERENCE("Reference Catalog Only"),
     ANDROID_EVALUATION("Evaluate for Android 15"),
     SKILL_PROMPT_SPEC("Skill / Workflow Spec"),
@@ -105,7 +105,7 @@ class RepositoryHubManager(
                 description = "Multi-agent Python software company framework.",
                 primaryLanguage = "Python",
                 licenseName = "MIT (verify latest)",
-                targetRuntime = RepoTargetRuntime.TERMUX_OR_BACKEND,
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
                 riskSummary = "Heavy Python deps & high LLM token usage.",
                 integrationNotes = "Backend / Codespaces only — NOT a direct Android APK dependency."
             ),
@@ -135,7 +135,7 @@ class RepositoryHubManager(
                 description = "Multilingual speech recognition & emotion/event model.",
                 primaryLanguage = "Python / PyTorch",
                 licenseName = "Verify model license",
-                targetRuntime = RepoTargetRuntime.TERMUX_OR_BACKEND,
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
                 riskSummary = "Large model footprint — avoid bundling in APK.",
                 integrationNotes = "Test Hindi/Hinglish accuracy in backend/Codespaces before adopting."
             ),
@@ -145,7 +145,7 @@ class RepositoryHubManager(
                 description = "Unified Python proxy/router for 100+ LLM APIs.",
                 primaryLanguage = "Python",
                 licenseName = "MIT",
-                targetRuntime = RepoTargetRuntime.TERMUX_OR_BACKEND,
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
                 riskSummary = "Backend proxy candidate; Maya already has native Kotlin ApiRouterManager.",
                 integrationNotes = "Use only on optional FastAPI backend/Codespaces."
             ),
@@ -165,7 +165,7 @@ class RepositoryHubManager(
                 description = "API analysis tool candidate.",
                 primaryLanguage = "Python",
                 licenseName = "Verify before install",
-                targetRuntime = RepoTargetRuntime.TERMUX_OR_BACKEND,
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
                 riskSummary = "Never use to bypass provider restrictions, auth, or ToS.",
                 integrationNotes = "Evaluate strictly for documenting authorized APIs."
             ),
@@ -175,7 +175,7 @@ class RepositoryHubManager(
                 description = "Research benchmark environment for Android agents.",
                 primaryLanguage = "Python",
                 licenseName = "Apache 2.0",
-                targetRuntime = RepoTargetRuntime.TERMUX_OR_BACKEND,
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
                 riskSummary = "Benchmark/evaluation toolkit — not for on-device APK bundling.",
                 integrationNotes = "Useful on desktop/Codespaces for testing agent planning."
             ),
@@ -233,7 +233,7 @@ class RepositoryHubManager(
                 val archived = json.optBoolean("archived", false)
                 val stars = json.optInt("stargazers_count", 0)
                 val runtime = when {
-                    lang.equals("Python", true) -> RepoTargetRuntime.TERMUX_OR_BACKEND
+                    lang.equals("Python", true) -> RepoTargetRuntime.CLOUD_OR_BACKEND
                     lang.equals("Kotlin", true) || lang.equals("Java", true) -> RepoTargetRuntime.ANDROID_EVALUATION
                     lang.equals("Markdown", true) || desc.contains("awesome", true) -> RepoTargetRuntime.CATALOG_REFERENCE
                     else -> RepoTargetRuntime.UNVERIFIED

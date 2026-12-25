@@ -54,9 +54,6 @@ class MayaWorkspaceManager(private val context: Context) {
             "Skills/Installed",
             "Skills/Pending_Review",
             "Skills/Disabled",
-            "Termux/Setup",
-            "Termux/Scripts",
-            "Termux/Logs",
             "Downloads",
             "Documents",
             "Models",
@@ -134,12 +131,6 @@ class MayaWorkspaceManager(private val context: Context) {
 
     fun saveTaskReport(taskId: String, reportText: String): Result<File> =
         writeSafeTextFile("Task_History", "task_${safeFileName(taskId)}.txt", reportText, append = false)
-
-    fun saveTermuxScript(scriptName: String, scriptBody: String): Result<File> =
-        writeSafeTextFile("Termux/Setup", safeFileName(scriptName), scriptBody, append = false)
-
-    fun saveTermuxLog(logName: String, logBody: String): Result<File> =
-        writeSafeTextFile("Termux/Logs", safeFileName(logName), logBody, append = true)
 
     fun listRecentFiles(relativeFolder: String, limit: Int = 20): List<File> = runCatching {
         val dir = resolveFolder(relativeFolder)

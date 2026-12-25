@@ -733,10 +733,14 @@ class MayaAssistantService : Service() {
         activeSpeakJob = serviceScope.launch(Dispatchers.IO) {
             val persona = currentSettings.activePersona
             val emotionalMemories = runCatching { memoryRepo.getRecentEmotionalMemories(4) }.getOrDefault(emptyList())
+            val enabledSkillsBlock = runCatching {
+                memoryRepo.buildEnabledSkillsPromptBlock("voice youtube seo coding automation")
+            }.getOrDefault("")
             val prompt = MayaSentientSoulEngine.buildLiveVoiceSystemInstruction(
                 persona = persona,
                 emotionalJournalMemories = emotionalMemories,
-                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext
+                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext,
+                enabledSkillsPromptBlock = enabledSkillsBlock
             )
 
             val replyResult = geminiRest.generateReplyFromAudioWav(
@@ -1811,10 +1815,14 @@ class MayaAssistantService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             val memories = runCatching { memoryRepo.getRecentEmotionalMemories(5) }.getOrDefault(emptyList())
+            val enabledSkillsBlock = runCatching {
+                memoryRepo.buildEnabledSkillsPromptBlock("live voice youtube seo coding automation")
+            }.getOrDefault("")
             val livePrompt = MayaSentientSoulEngine.buildLiveVoiceSystemInstruction(
                 persona = currentSettings.activePersona,
                 emotionalJournalMemories = memories,
-                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext
+                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext,
+                enabledSkillsPromptBlock = enabledSkillsBlock
             )
             if (fastCachedWake) {
                 liveAudioClient.connectFastFromCache(
@@ -2151,11 +2159,15 @@ class MayaAssistantService : Service() {
             val emotionalMemories = runCatching {
                 LowApiContextBuilder.buildRelevantMemorySnippets(memoryRepo, userText, maxSnippets = 3)
             }.getOrDefault(emptyList())
+            val enabledSkillsBlock = runCatching {
+                memoryRepo.buildEnabledSkillsPromptBlock(userText)
+            }.getOrDefault("")
             val systemPrompt = MayaSentientSoulEngine.buildSentientGeminiSystemPrompt(
                 persona = persona,
                 analysis = soul,
                 emotionalJournalMemories = emotionalMemories,
-                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext
+                activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext,
+                enabledSkillsPromptBlock = enabledSkillsBlock
             )
 
             MayaRuntimeBus.update {

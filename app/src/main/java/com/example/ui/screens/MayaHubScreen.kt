@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Source
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
@@ -109,15 +108,10 @@ import com.example.integrations.YouTubeSetupWizardState
 import com.example.repos.EvaluatedRepository
 import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
-import com.example.termux.AutoSetupState
-import com.example.termux.ManagedTermuxDependency
-import com.example.termux.TermuxCommandResult
-import com.example.termux.TermuxEnvironmentStatus
 
 enum class MayaHubTab(val label: String, val icon: ImageVector) {
     BRAIN("Brain", Icons.Rounded.Hub),
     APIS("APIs", Icons.Rounded.Api),
-    TERMUX("Termux", Icons.Rounded.Terminal),
     REPOS("Repos", Icons.Rounded.Source),
     PERMS("Perms", Icons.Rounded.Security),
     REPORTS("Reports", Icons.Rounded.Assessment),
@@ -135,7 +129,7 @@ enum class MayaHubTab(val label: String, val icon: ImageVector) {
 /**
  * Unified Maya AI Hub Workspace.
  * Cleanly organizes Skills, Memory, Creator Studio, Smart Notifications, Scheduler,
- * Knowledge/Docs, App Launcher, and Diagnostics/Health — zero GitHub/Code/Termux UI.
+ * Knowledge/Docs, App Launcher, and Diagnostics/Health.
  */
 @Composable
 fun MayaHubScreen(
@@ -221,30 +215,17 @@ fun MayaHubScreen(
     onAddBusinessAffiliate: (String, String, Double, String) -> Unit = { _, _, _, _ -> },
     onDeleteBusinessAffiliate: (String) -> Unit = {},
     // Ecosystem Upgrade parameters (safe defaults)
-    termuxStatus: TermuxEnvironmentStatus = TermuxEnvironmentStatus(),
-    termuxHistory: List<TermuxCommandResult> = emptyList(),
-    termuxAutoSetupState: AutoSetupState = AutoSetupState(),
-    termuxDependencies: List<ManagedTermuxDependency> = emptyList(),
     evaluatedRepos: List<EvaluatedRepository> = emptyList(),
     selfUpgradePlans: List<SelfUpgradePlan> = emptyList(),
     workspaceHealth: WorkspaceHealthSummary? = null,
     dailyReport: String = "",
     taskHistoryRecords: List<TaskHistoryRecord> = emptyList(),
     historyQueryReply: String? = null,
-    onRefreshTermux: () -> Unit = {},
-    onInstallTermuxOfficial: (Boolean) -> Unit = {},
-    onGenerateTermuxScript: (List<String>) -> Unit = {},
-    onRunTermuxCommand: (String) -> Unit = {},
-    onRunTermuxAutoSetup: () -> Unit = {},
-    onResetTermuxAutoSetup: () -> Unit = {},
-    onOpenUnknownAppsSettings: () -> Unit = {},
-    onRequestRunCommandPermission: () -> Unit = {},
-    onLaunchTermuxApp: () -> Unit = {},
-    onCopyExternalAppsSnippet: () -> Unit = {},
-    onUpdateGitIdentity: (String, String) -> Unit = { _, _ -> },
-    onToggleIncludeApiAddon: (Boolean) -> Unit = {},
-    onRequestInstallDependency: (String) -> Unit = {},
-    onResetDependencyRetries: () -> Unit = {},
+    githubSkillImportLog: String? = null,
+    isImportingGitHubSkill: Boolean = false,
+    onImportSkillFromGitHub: (String) -> Unit = {},
+    onDeleteSkill: (String) -> Unit = {},
+    onExportSkillsBackup: () -> Unit = {},
     onInspectRepoUrl: (String) -> Unit = {},
     onRequestRepoIntegration: (String) -> Unit = {},
     onToggleRepoDisabled: (String) -> Unit = {},
@@ -384,26 +365,6 @@ fun MayaHubScreen(
                     onOpenOfficialGoogleUrl = onOpenOfficialGoogleUrl,
                     onSaveYouTubeCredentials = onSaveYouTubeCredentials
                 )
-                MayaHubTab.TERMUX -> TermuxHubTabContent(
-                    envStatus = termuxStatus,
-                    commandHistory = termuxHistory,
-                    autoSetupState = termuxAutoSetupState,
-                    dependencies = termuxDependencies,
-                    onRefreshStatus = onRefreshTermux,
-                    onInstallOfficial = onInstallTermuxOfficial,
-                    onGenerateSetupScript = onGenerateTermuxScript,
-                    onRunCommand = onRunTermuxCommand,
-                    onRunAutoSetup = onRunTermuxAutoSetup,
-                    onResetAutoSetup = onResetTermuxAutoSetup,
-                    onOpenUnknownAppsSettings = onOpenUnknownAppsSettings,
-                    onRequestRunCommandPermission = onRequestRunCommandPermission,
-                    onLaunchTermuxApp = onLaunchTermuxApp,
-                    onCopyExternalAppsSnippet = onCopyExternalAppsSnippet,
-                    onUpdateGitIdentity = onUpdateGitIdentity,
-                    onToggleIncludeApiAddon = onToggleIncludeApiAddon,
-                    onRequestInstallDependency = onRequestInstallDependency,
-                    onResetDependencyRetries = onResetDependencyRetries
-                )
                 MayaHubTab.REPOS -> RepoHubTabContent(
                     repositories = evaluatedRepos,
                     upgradePlans = selfUpgradePlans,
@@ -448,7 +409,15 @@ fun MayaHubScreen(
                     onAddAffiliate = onAddBusinessAffiliate,
                     onDeleteAffiliate = onDeleteBusinessAffiliate
                 )
-                MayaHubTab.SKILLS -> SkillsTabContent(skills = skills, onToggleSkill = onToggleSkill)
+                MayaHubTab.SKILLS -> SkillsTabContent(
+                    skills = skills,
+                    importLog = githubSkillImportLog,
+                    isImporting = isImportingGitHubSkill,
+                    onImportGitHubSkill = onImportSkillFromGitHub,
+                    onDeleteSkill = onDeleteSkill,
+                    onExportBackup = onExportSkillsBackup,
+                    onToggleSkill = onToggleSkill
+                )
                 MayaHubTab.MEMORY -> MemoryTabContent(
                     settings = settings,
                     memories = memories,
@@ -517,22 +486,154 @@ fun MayaHubScreen(
 @Composable
 private fun SkillsTabContent(
     skills: List<SkillLibraryEntity>,
+    importLog: String? = null,
+    isImporting: Boolean = false,
+    onImportGitHubSkill: (String) -> Unit = {},
+    onDeleteSkill: (String) -> Unit = {},
+    onExportBackup: () -> Unit = {},
     onToggleSkill: (String, Boolean) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
+    var repoLink by remember { mutableStateOf("") }
     val statusById = remember(skills) { skills.associateBy { it.skillId } }
     val filtered = remember(query) { AgentSkillsRegistry.search(query) }
     val available = remember { AgentSkillsRegistry.defaultAvailableComponents() }
+    val importedGitHubSkills = remember(skills, query) {
+        val builtInIds = AgentSkillsRegistry.builtInSkills.map { it.skillId }.toSet()
+        skills.filter { it.skillId !in builtInIds && (query.isBlank() || it.name.contains(query, true) || it.sourceRepoUrl.contains(query, true)) }
+    }
+
+    HubCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Add Skill from GitHub Link",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onExportBackup,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("skills_backup_export_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Backup,
+                    contentDescription = "Skill Backup / Export",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Export")
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = repoLink,
+                onValueChange = { repoLink = it },
+                label = { Text("Paste GitHub Repo Link") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("github_skill_repo_input")
+            )
+            Button(
+                onClick = {
+                    val trimmed = repoLink.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onImportGitHubSkill(trimmed)
+                    }
+                },
+                enabled = repoLink.isNotBlank() && !isImporting,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("github_skill_auto_import_button")
+            ) {
+                Text(if (isImporting) "Adding…" else "Add Skill")
+            }
+        }
+        Text(
+            text = "Enabled skills automatically apply to YouTube scripts, SEO, coding & automation. Backup saves JSON to Downloads/Maya.",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+        if (!importLog.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val isSuccessLog = importLog.contains("add kar liya", ignoreCase = true) ||
+                importLog.contains("save ho gaya", ignoreCase = true) ||
+                importLog.contains("import ho gayi", ignoreCase = true) ||
+                importLog.contains("✓")
+            Text(
+                text = importLog,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSuccessLog) StatusGreen else StatusAmber
+            )
+        }
+    }
 
     OutlinedTextField(
         value = query,
         onValueChange = { query = it },
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-        label = { Text("Search built-in skills") },
+        label = { Text("Search skills") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("skills_search_input")
     )
+
+    if (importedGitHubSkills.isNotEmpty()) {
+        Text("Saved GitHub Skills (${importedGitHubSkills.size})", style = MaterialTheme.typography.labelLarge, color = colors.primary, fontWeight = FontWeight.Bold)
+        importedGitHubSkills.forEach { gh ->
+            val enabled = gh.status == "INSTALLED"
+            HubCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(gh.name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, fontWeight = FontWeight.Bold)
+                        Text("${gh.sourceRepoUrl} • ${gh.version}", style = MaterialTheme.typography.labelSmall, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { onToggleSkill(gh.skillId, it) },
+                            modifier = Modifier.testTag("skill_toggle_${gh.skillId}")
+                        )
+                        IconButton(
+                            onClick = { onDeleteSkill(gh.skillId) },
+                            modifier = Modifier.testTag("skill_delete_${gh.skillId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete ${gh.name}",
+                                tint = StatusError
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(gh.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (enabled) "ACTIVE in prompts • ${gh.testResult}" else "DISABLED • ${gh.testResult}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (enabled) StatusGreen else colors.onSurfaceVariant
+                )
+            }
+        }
+    }
 
     filtered.forEach { spec ->
         val dbEntry = statusById[spec.skillId]

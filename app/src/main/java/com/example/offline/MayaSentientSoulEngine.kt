@@ -629,7 +629,8 @@ object MayaSentientSoulEngine {
         persona: MayaPersona,
         analysis: SentientSoulAnalysis,
         emotionalJournalMemories: List<String>,
-        activeAppContext: String = ""
+        activeAppContext: String = "",
+        enabledSkillsPromptBlock: String = ""
     ): String {
         val personaRules = when (persona) {
             MayaPersona.DOST ->
@@ -670,6 +671,11 @@ object MayaSentientSoulEngine {
             appendLine("   Emotional Memory Journal: $journalBlock")
             appendLine("8. MANDATORY 3D VRM EMOTION TAG:")
             appendLine("   Start EVERY reply with EXACTLY ONE tag from: [BHAAV:WARM], [BHAAV:CARING], [BHAAV:SHY_BLUSH], [BHAAV:JEALOUS], [BHAAV:EXCITED], [BHAAV:SAD_EMPATHY], [BHAAV:ROAST]")
+            if (enabledSkillsPromptBlock.isNotBlank()) {
+                appendLine()
+                appendLine("9. ACTIVE SAVED SKILLS (apply relevant instructions automatically for YouTube scripting, SEO, coding, or automation):")
+                appendLine(enabledSkillsPromptBlock.trim())
+            }
             append("   Suggested bhaav: ${analysis.suggestedBhaav.tagToken} — then immediately follow with your fresh spoken Hinglish reply.")
         }
     }
@@ -682,7 +688,8 @@ object MayaSentientSoulEngine {
     fun buildLiveVoiceSystemInstruction(
         persona: MayaPersona,
         emotionalJournalMemories: List<String> = emptyList(),
-        activeAppContext: String = ""
+        activeAppContext: String = "",
+        enabledSkillsPromptBlock: String = ""
     ): String {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val timeNote = when (hour) {
@@ -725,6 +732,11 @@ object MayaSentientSoulEngine {
             appendLine("7. LIVE CONTEXT: Time is $timeNote.${if (activeAppContext.isNotBlank()) " Active phone app: $activeAppContext." else ""}")
             appendLine("   Emotional Memory Journal: $memorySnippet")
             append("8. ANDROID TOOLS & OMNICHANNEL: When Ansh asks to open an app, send WhatsApp/Instagram/Gmail replies, toggle Busy Mode ('main busy hoon' / 'main free ho gaya'), call someone, play YouTube, toggle torch/volume/brightness, inspect screen/camera, explain on whiteboard, log expenses, set alarms, or search live info, invoke the matching tool immediately and confirm warmly in Hinglish.")
+            if (enabledSkillsPromptBlock.isNotBlank()) {
+                appendLine()
+                append("9. ACTIVE SAVED SKILLS (follow when helping with YouTube scripting, SEO, coding, or automation): ")
+                append(enabledSkillsPromptBlock.trim())
+            }
         }
     }
 

@@ -212,7 +212,7 @@ class MasterBrainSupervisor(
                 dependsOnPrevious = true
             )
         }
-        if (lower.containsAny("open ", "launch ", "whatsapp", "settings", "alarm", "termux", "install")) {
+        if (lower.containsAny("open ", "launch ", "whatsapp", "settings", "alarm", "install")) {
             steps += AgentTaskStep(
                 agent = SpecializedAgent.ANDROID_AUTOMATION,
                 title = "Check Android automation & approval requirement",
@@ -457,7 +457,7 @@ class MasterBrainSupervisor(
                 out.body.take(300) to out.sourceLabel
             }
             SpecializedAgent.VIDEO_WORKFLOW -> {
-                "Heavy rendering is kept out of the Android main thread. Check RAM/thermal state in Health and offload FFmpeg/editing tasks to Termux or backend worker." to "Local Policy"
+                "Heavy rendering is kept out of the Android main thread. Check RAM/thermal state in Health and offload FFmpeg/editing tasks to GitHub Actions Cloud Workflow or backend worker." to "Local Policy"
             }
             SpecializedAgent.API_DISCOVERY -> {
                 "Vetted free/no-key APIs ready: Open-Meteo (weather), Wikimedia (facts), DuckDuckGo (lookup). Open APIs tab to run live checks." to "Discovery Catalog"
@@ -482,9 +482,18 @@ class MasterBrainSupervisor(
                     )
                 ) AiTaskProfile.CODING_REASONING_STRUCTURED else AiTaskProfile.CHAT_OR_VOICE_TEXT
 
+                val enabledSkills = runCatching {
+                    memoryRepo.buildEnabledSkillsPromptBlock(goal, maxChars = 1400)
+                }.getOrDefault("")
+                val baseSystem = "You are Maya's ${step.agent.displayName}. ${step.agent.specialty}. Reply in max 3 concise honest bullets. Never invent analytics or promise profits."
+                val fullSystem = if (enabledSkills.isNotBlank()) {
+                    "$baseSystem\n\nACTIVE SAVED SKILLS:\n$enabledSkills"
+                } else {
+                    baseSystem
+                }
                 val response = apiRouter.route(
                     RouterRequest(
-                        systemInstruction = "You are Maya's ${step.agent.displayName}. ${step.agent.specialty}. Reply in max 3 concise honest bullets. Never invent analytics or promise profits.",
+                        systemInstruction = fullSystem,
                         prompt = "Goal: $goal\nContext: $sharedContext",
                         taskProfile = profile,
                         maxTokens = 280,

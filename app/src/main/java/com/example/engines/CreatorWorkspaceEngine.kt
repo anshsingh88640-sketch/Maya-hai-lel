@@ -31,13 +31,20 @@ class CreatorWorkspaceEngine(
     suspend fun generate(
         topic: String,
         deliverable: CreatorDeliverableType,
-        languageStyle: String = "Natural Hinglish"
+        languageStyle: String = "Natural Hinglish",
+        extraSkillsContext: String = ""
     ): CreatorOutput {
         val cleanTopic = topic.trim().ifBlank { "AI Tools for Students" }
         val prompt = buildPrompt(cleanTopic, deliverable, languageStyle)
+        val baseSystem = "You are Maya's Creator Studio assistant. Deliver crisp, retention-focused, practical creator assets in $languageStyle. Do not fabricate private analytics or view guarantees."
+        val systemInstruction = if (extraSkillsContext.isNotBlank()) {
+            "$baseSystem\n\nACTIVE SAVED SKILLS:\n${extraSkillsContext.trim()}"
+        } else {
+            baseSystem
+        }
         val result = apiRouter.route(
             RouterRequest(
-                systemInstruction = "You are Maya's Creator Studio assistant. Deliver crisp, retention-focused, practical creator assets in $languageStyle. Do not fabricate private analytics or view guarantees.",
+                systemInstruction = systemInstruction,
                 prompt = prompt,
                 taskProfile = AiTaskProfile.CODING_REASONING_STRUCTURED,
                 maxTokens = 900,

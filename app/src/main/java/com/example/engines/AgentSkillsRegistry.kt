@@ -64,6 +64,18 @@ object AgentSkillsRegistry {
             promptTemplate = "Respond with minimal, production-safe code and clearly note edge cases and risks."
         ),
         AgentSkillSpec(
+            skillId = "skill_free_public_apis",
+            name = "Free Public APIs Pack (No Key)",
+            domain = SkillDomain.RESEARCH,
+            version = "1.0.0",
+            description = "Instant live no-key APIs from public-apis: Open-Meteo weather, Frankfurter currency, Free Dictionary, Wikipedia summaries, REST Countries, CoinGecko crypto, JokeAPI, Hacker News tech headlines, Advice Slip, and Fun Facts.",
+            triggerKeywords = listOf("weather", "mausam", "currency", "usd", "inr", "meaning", "dictionary", "wikipedia", "wiki", "country", "bitcoin", "crypto", "joke", "tech news", "hacker news", "advice", "fact"),
+            requiredPermissions = listOf("INTERNET"),
+            dependencies = listOf("FreePublicApisClient"),
+            apiRequirement = "NO_KEY_FREE",
+            promptTemplate = "Use live free no-key API responses directly when available."
+        ),
+        AgentSkillSpec(
             skillId = "skill_web_research",
             name = "Deep Research Analyst",
             domain = SkillDomain.RESEARCH,
@@ -194,6 +206,114 @@ object AgentSkillsRegistry {
             dependencies = listOf("StudyTeacherEngine"),
             apiRequirement = "GEMINI",
             promptTemplate = "Explain simply in Hinglish first, give one relatable example, then ask a short recall question."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_youtube_automation_agent",
+            name = "YouTube Automation Agent (Cloud)",
+            domain = SkillDomain.YOUTUBE,
+            version = "1.0.0",
+            description = "Inspired by darkzOGx/youtube-automation-agent. Dispatches Node.js + FFmpeg cloud pipelines on GitHub Actions to generate Shorts/long videos and notifies you when finished.",
+            triggerKeywords = listOf("video bana lo", "video banao", "shorts banao", "youtube automation", "darkzogx", "render video", "cloud video", "video status"),
+            requiredPermissions = listOf("INTERNET"),
+            dependencies = listOf("GitHubSkillManager", "YouTubeApiClient"),
+            apiRequirement = "GITHUB_PAT",
+            promptTemplate = "Trigger GitHub Actions workflow_dispatch with topic, format (shorts/long), mode, and privacy_status; never fake render progress; poll run status and speak completion honestly."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_humanizer",
+            name = "Humanizer (Zero AI Tells)",
+            domain = SkillDomain.WRITING,
+            version = "1.0.0",
+            description = "Inspired by blader/humanizer. Strips robotic AI clichés, filler intros, inflated adjectives, and repetitive em-dash cadence so replies and scripts sound naturally human.",
+            triggerKeywords = listOf("humanize", "humanizer", "natural", "ai tone", "rewrite", "script", "caption", "reply", "bio"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("NaturalLanguageHumanizer"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = "Avoid robotic buzzwords (delve, tapestry, leverage, testament, crucial, in today's fast-paced world). Vary sentence length, write plainly and warmly, and sound like a real human speaker."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_temporal_workflows",
+            name = "Temporal Durable Workflows",
+            domain = SkillDomain.AUTOMATION,
+            version = "1.0.0",
+            description = "Inspired by temporalio/temporal. Structures multi-step tasks with idempotent keys, bounded retries, explicit timeouts, backoff, and resumable state checkpoints.",
+            triggerKeywords = listOf("temporal", "workflow", "retry", "pipeline", "durable", "checkpoint", "cron", "idempotent", "background"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("GitHubSkillManager", "MayaMemoryRepository"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = "Break heavy or flaky automations into idempotent steps with bounded retries, exponential backoff, clear failure states, and durable progress logs before retrying."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_superpowers_coding",
+            name = "Superpowers Coding Spec & TDD",
+            domain = SkillDomain.CODING,
+            version = "1.0.0",
+            description = "Inspired by obra/superpowers. Follows brainstorm -> concise spec -> step-by-step plan -> surgical minimal diff -> automated test verification before claiming anything works.",
+            triggerKeywords = listOf("superpowers", "feature add", "khud me", "self upgrade", "architecture", "spec", "tdd", "test", "implement", "build feature"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("ApiRouterManager", "GitHubSkillManager"),
+            apiRequirement = "OPENROUTER",
+            promptTemplate = "Always clarify requirements briefly, write a tight plan, keep edits minimal and surgical, add unit tests, and run compile/tests before claiming success."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_whatsapp_insta_convo",
+            name = "WhatsApp & Instagram Smart Reply",
+            domain = SkillDomain.AUTOMATION,
+            version = "1.0.0",
+            description = "Understands incoming WhatsApp & Instagram notifications, tracks recent chat context, and drafts or sends natural humanized inline replies via RemoteInput.",
+            triggerKeywords = listOf("whatsapp", "instagram", "insta", "dm", "reply", "smart reply", "message read", "kisne message", "chat"),
+            requiredPermissions = listOf("BIND_NOTIFICATION_LISTENER_SERVICE"),
+            dependencies = listOf("MayaNotificationListener", "ApiRouterManager"),
+            apiRequirement = "GEMINI",
+            promptTemplate = "Read sender history before replying. Match the sender's tone (friendly/respectful/casual Hinglish), keep replies concise and natural, never leak private secrets, and report exact send status."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_prompt_engineering",
+            name = "Prompt Engineering Guide",
+            domain = SkillDomain.CODING,
+            version = "1.0.0",
+            description = "Curated from dair-ai/Prompt-Engineering-Guide. Applies few-shot examples, structured JSON output schemas, role framing, and step-by-step reasoning checks.",
+            triggerKeywords = listOf("prompt", "system prompt", "few shot", "json schema", "llm", "agent design", "chain of thought"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("ApiRouterManager"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = "Give clear role, constraints, exact output schema, and 1 concise example when designing prompts or AI agent instructions."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_security_owasp_guard",
+            name = "OWASP Mobile & API Guard",
+            domain = SkillDomain.CODING,
+            version = "1.0.0",
+            description = "Enforces HTTPS-only requests, encrypted local secret storage, input validation, least-privilege permissions, and zero secret logging.",
+            triggerKeywords = listOf("security", "owasp", "token", "pat", "oauth", "safe", "permission", "encrypt", "audit", "leak"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("MayaMemoryRepository"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = "Never expose or log raw tokens/keys, validate external URLs/filenames, enforce HTTPS, and gate sensitive actions behind explicit user confirmation."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_youtube_growth_analytics",
+            name = "YouTube Growth & Analytics Coach",
+            domain = SkillDomain.YOUTUBE,
+            version = "1.0.0",
+            description = "Reads real channel stats & recent upload titles from YouTubeApiClient to suggest stronger hooks, titles, retention pacing, and upload privacy workflows.",
+            triggerKeywords = listOf("youtube analytics", "channel stats", "views", "subscribers", "retention", "ctr", "growth", "upload"),
+            requiredPermissions = listOf("INTERNET"),
+            dependencies = listOf("YouTubeApiClient", "CreatorWorkspaceEngine"),
+            apiRequirement = "GEMINI",
+            promptTemplate = "Base feedback strictly on real fetched channel statistics (never invent views or metrics). Give concrete hook/title experiments for the next upload."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_voice_hinglish_companion",
+            name = "Voice-First Hinglish Companion",
+            domain = SkillDomain.WRITING,
+            version = "1.0.0",
+            description = "Formats spoken replies for Maya's natural voice: warm, concise, zero raw markdown/URL spam, smooth Hinglish rhythm.",
+            triggerKeywords = listOf("bol", "voice", "hinglish", "aoede", "talk", "companion", "baat"),
+            requiredPermissions = emptyList(),
+            dependencies = listOf("NaturalLanguageHumanizer"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = "Keep spoken answers short (1-3 crisp sentences), warm, and free of markdown asterisks or raw code symbols."
         )
     )
 
@@ -264,6 +384,10 @@ object AgentSkillsRegistry {
         "SchedulerFocusEngine",
         "PhoneAutomationCoordinator",
         "MayaMemoryRepository",
-        "StudyTeacherEngine"
+        "StudyTeacherEngine",
+        "FreePublicApisClient",
+        "YouTubeApiClient",
+        "GitHubSkillManager",
+        "MayaNotificationListener"
     )
 }
