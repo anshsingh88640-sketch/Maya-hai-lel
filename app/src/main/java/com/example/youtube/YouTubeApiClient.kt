@@ -204,7 +204,9 @@ class YouTubeApiClient(
         title: String,
         description: String,
         tags: List<String> = emptyList(),
-        privacyStatus: String = "private"
+        privacyStatus: String = "private",
+        publishAtIso: String? = null,
+        onProgress: ((percent: Int) -> Unit)? = null
     ): YouTubeUploadResult = withContext(Dispatchers.IO) {
         val token = getSavedOAuthAccessToken()
         if (token.isEmpty()) {
@@ -217,7 +219,22 @@ class YouTubeApiClient(
             return@withContext YouTubeUploadResult(false, message = "Video file missing ya unreadable hai.")
         }
 
-        val allowedPrivacy = if (privacyStatus in setOf("private", "unlisted", "public")) privacyStatus else "private"
+        val cleanPublishAt = publishAtIso?.trim().orEmpty()
+        if (cleanPublishAt.isNotEmpty() && !com.example.youtube.department.YouTubeCreatorTools.isValidIsoPublishAt(cleanPublishAt)) {
+            return@withContext YouTubeUploadResult(false, message = "Invalid publishAt ISO-8601 timestamp (use e.g. 2026-12-30T12:00:00Z).")
+        }
+
+        // YouTube Data API v3 requires privacyStatus = "private" when scheduling via publishAt
+        val allowedPrivacy = if (cleanPublishAt.isNotEmpty()) {
+            "private"
+        } else if (privacyStatus in setOf("private", "unlisted", "public")) {
+            privacyStatus
+        } else {
+            "private"
+        }
+        val statusObj = JSONObject().put("privacyStatus", allowedPrivacy)
+        if (cleanPublishAt.isNotEmpty()) statusObj.put("publishAt", cleanPublishAt)
+
         val metadata = JSONObject()
             .put(
                 "snippet",
@@ -227,13 +244,38 @@ class YouTubeApiClient(
                     .put("tags", JSONArray(tags.take(15)))
                     .put("categoryId", "28")
             )
-            .put("status", JSONObject().put("privacyStatus", allowedPrivacy))
+            .put("status", statusObj)
             .toString()
+
+        onProgress?.invoke(5)
+        val totalLen = videoFile.length().coerceAtLeast(1L)
+        val progressVideoBody = object : okhttp3.RequestBody() {
+            override fun contentType() = "video/*".toMediaType()
+            override fun contentLength() = totalLen
+            override fun writeTo(sink: okio.BufferedSink) {
+                var uploaded = 0L
+                val buf = ByteArray(8192)
+                var lastPct = 5
+                videoFile.inputStream().use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        sink.write(buf, 0, read)
+                        uploaded += read
+                        val pct = (5 + ((uploaded * 90) / totalLen).toInt()).coerceIn(5, 95)
+                        if (pct >= lastPct + 5 || pct == 95) {
+                            lastPct = pct
+                            onProgress?.invoke(pct)
+                        }
+                    }
+                }
+            }
+        }
 
         val multipartBody = MultipartBody.Builder()
             .setType("multipart/related".toMediaType())
             .addPart(metadata.toRequestBody("application/json; charset=UTF-8".toMediaType()))
-            .addPart(videoFile.asRequestBody("video/*".toMediaType()))
+            .addPart(progressVideoBody)
             .build()
 
         val req = Request.Builder()
@@ -257,6 +299,7 @@ class YouTubeApiClient(
                 if (id.isBlank()) {
                     return@withContext YouTubeUploadResult(false, message = "Upload response mein video ID nahi mili.")
                 }
+                onProgress?.invoke(100)
                 val url = "https://youtu.be/$id"
                 YouTubeUploadResult(
                     success = true,
@@ -271,6 +314,33 @@ class YouTubeApiClient(
             YouTubeUploadResult(false, message = "Offline ya network issue — video upload nahi hua.")
         } catch (err: Exception) {
             YouTubeUploadResult(false, message = "YouTube upload error: ${err.message ?: "unknown"}")
+        }
+    }
+
+    /**
+     * Uploads a custom thumbnail image (JPEG/PNG, max 2 MB) to an existing YouTube video.
+     */
+    suspend fun uploadThumbnail(
+        videoId: String,
+        imageFile: File
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getSavedOAuthAccessToken()
+            require(token.isNotEmpty()) { "YouTube OAuth Access Token required for thumbnail upload." }
+            require(videoId.isNotBlank()) { "Video ID required." }
+            require(imageFile.exists() && imageFile.isFile && imageFile.length() > 0L) { "Thumbnail image missing." }
+            require(imageFile.length() <= 2L * 1024L * 1024L) { "Thumbnail exceeds YouTube 2 MB limit." }
+            val mime = if (imageFile.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+            val req = Request.Builder()
+                .url("$uploadRoot/thumbnails/set?videoId=${encode(videoId)}&uploadType=media")
+                .post(imageFile.asRequestBody(mime.toMediaType()))
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Thumbnail upload failed (HTTP ${res.code}).")
+                "Thumbnail updated for video $videoId"
+            }
         }
     }
 

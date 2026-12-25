@@ -437,6 +437,11 @@ dependencies {
   // AndroidX Security Crypto for EncryptedSharedPreferences (Auto-Unlock PIN storage)
   implementation(libs.androidx.security.crypto)
 
+  // Real embedded pure-JVM runtimes (Android 15 safe — zero external Termux required)
+  implementation(libs.eclipse.jgit)
+  implementation(libs.slf4j.nop)
+  implementation(libs.mozilla.rhino)
+
   // Removed heavy Vosk & Sherpa-ONNX dependencies in favor of zero-download native Android SpeechRecognizer
   // implementation(libs.vosk.android) { exclude(group = "net.java.dev.jna", module = "jna") }
   // implementation("net.java.dev.jna:jna:5.13.0@aar")

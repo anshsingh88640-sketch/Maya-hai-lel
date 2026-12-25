@@ -229,7 +229,8 @@ class GitHubSkillAndKeyRotatorUnitTest {
     @Test
     fun `triggerWorkflow sends workflow dispatch POST and validates filename`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val prefs = SecurePreferencesRepository(context)
+        val encOverride = context.getSharedPreferences("test_enc_wf_${System.nanoTime()}", Context.MODE_PRIVATE)
+        val prefs = SecurePreferencesRepository(context, encryptedPrefsOverride = encOverride)
         prefs.saveGitHubActionsConfig(
             rawToken = "tok_wf_999",
             owner = "acme",

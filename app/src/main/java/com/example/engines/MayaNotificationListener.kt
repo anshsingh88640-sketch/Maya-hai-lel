@@ -146,7 +146,7 @@ class MayaNotificationListener : NotificationListenerService() {
                 awayEndTimeMs.set(System.currentTimeMillis() + durationMinutes.coerceIn(5, 720) * 60_000L)
                 busyHandledEntries.clear()
                 awayHandledLog.clear()
-                return "Theek hai babu, Busy Mode ON kar diya! Main WhatsApp, Instagram aur Gmail ke messages silently sambhal loongi, aur koi urgent baat hui toh softly bata doongi."
+                return "Theek hai, Smart Context Mode ON kar diya! Main incoming WhatsApp, Instagram aur Gmail messages ko unke intent ke hisaab se naturally handle karungi — aur important/business/urgent messages pe turant alert doongi."
             } else {
                 awayModeEnabled.set(false)
                 val summary = buildSpokenBusySummary()
@@ -277,22 +277,13 @@ class MayaNotificationListener : NotificationListenerService() {
         }
 
         fun buildLocalFallbackAwayReply(sender: String, incomingText: String, reason: String): String {
-            val lowerSender = sender.lowercase(Locale.ROOT)
-            val lowerText = incomingText.lowercase(Locale.ROOT)
-            if (lowerSender.contains("mummy") || lowerSender.contains("mom") || lowerSender.contains("maa") ||
-                lowerSender.contains("papa") || lowerSender.contains("dad")
-            ) {
-                return "Namaste ji, Ansh abhi thoda $reason hai, free hote hi aapko turant call ya message karega. Sab theek hai!"
-            }
-            if (lowerSender.contains("sir") || lowerSender.contains("ma'am") || lowerSender.contains("mam") ||
-                lowerSender.contains("boss") || lowerSender.contains("client")
-            ) {
-                return "Hello, Ansh is currently $reason and will get back to you shortly as soon as he is free. Thank you!"
-            }
-            if (isUrgentMessage(lowerText)) {
-                return "Hey, Ansh abhi $reason hai — agar urgent hai toh call kar lo, warna free hote hi turant reply karta hoon!"
-            }
-            return "Hey! Abhi thoda $reason hoon, free hote hi aaram se baat karta hoon."
+            val classified = ContextAwareBusyModeEngine.classify(
+                sender = sender,
+                subject = "",
+                text = incomingText,
+                isOtp = containsOtpSensitiveData(incomingText)
+            )
+            return ContextAwareBusyModeEngine.buildContextualLocalFallback(sender, incomingText, classified)
         }
 
         private val otpRegex = Regex("(?i)(otp|verification code|one[\\s-]?time|passcode|pin|login code)")
@@ -460,11 +451,17 @@ class MayaNotificationListener : NotificationListenerService() {
         recentInbox.add(0, record)
         while (recentInbox.size > 30) recentInbox.removeAt(recentInbox.lastIndex)
 
-        // ==================== BUSY MODE ON ====================
+        // ==================== BUSY MODE ON (Context-Aware Intent Handling) ====================
         if (isAwayModeActive()) {
-            // 1. Urgent message ALWAYS bypasses silent mode and alerts Ansh softly via Aoede voice
-            if (isUrgent) {
-                Log.i(TAG, "Urgent message detected from ${record.sender} (${record.appName}) — bypassing Busy Mode silence.")
+            val classified = ContextAwareBusyModeEngine.classify(
+                sender = record.sender,
+                subject = record.subject,
+                text = record.text,
+                isOtp = isOtpSensitive
+            )
+            // 1. Urgent OR High-Priority Business messages notify Ansh without breaking ongoing background tasks
+            if (isUrgent || classified.intent == IncomingIntent.URGENT_REQUEST) {
+                Log.i(TAG, "High-priority message from ${record.sender} (${classified.intent}) — alerting Ansh.")
                 onUrgentMessageBypass?.invoke(record)
                 return
             }
@@ -472,18 +469,22 @@ class MayaNotificationListener : NotificationListenerService() {
             // 2. Skip group chat noise during Busy Mode
             if (isGroupChat) return
 
-            // 3. Delegate 1-on-1 message (or personal email) to MayaAssistantService -> Gemini 2.5 Flash
+            // 3. Delegate 1-on-1 message (or personal email) for context-aware multi-provider reply
             val history = getConversationHistory(pkg, rawTitle)
             val callback = onBusyModeAutoReplyNeeded
             if (callback != null) {
                 callback.invoke(record, history, awayReason)
             } else if (record.supportsInlineReply) {
-                // Local fallback only if AssistantService is not yet attached
-                val fallback = buildLocalFallbackAwayReply(rawTitle, rawText, awayReason)
-                val sent = replyToRecord(record, fallback)
-                if (sent.startsWith("Replied")) {
-                    recordBusyAutoReply(record, fallback)
+                val fallback = ContextAwareBusyModeEngine.buildContextualLocalFallback(rawTitle, rawText, classified)
+                if (fallback.isNotBlank()) {
+                    val sent = replyToRecord(record, fallback)
+                    if (sent.startsWith("Replied")) {
+                        recordBusyAutoReply(record, fallback)
+                    }
                 }
+            }
+            if (classified.shouldNotifyAnsh) {
+                onUrgentMessageBypass?.invoke(record)
             }
             return
         }

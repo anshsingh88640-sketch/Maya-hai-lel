@@ -84,7 +84,9 @@ data class ApiRouterDiagnostics(
  */
 class ApiRouterManager(
     private val prefsRepo: SecurePreferencesRepository,
-    private val client: OkHttpClient = defaultClient()
+    private val client: OkHttpClient = defaultClient(),
+    var healthTracker: ApiHealthTracker? = null,
+    var isOfflineModeEnabled: () -> Boolean = { false }
 ) {
     companion object {
         private const val TAG = "ApiRouterManager"
@@ -245,6 +247,11 @@ class ApiRouterManager(
         .take(240)
 
     suspend fun route(request: RouterRequest): Result<RouterResponse> = withContext(Dispatchers.IO) {
+        if (isOfflineModeEnabled()) {
+            return@withContext Result.failure(
+                IllegalStateException("Maya is in OFFLINE mode — switch to ONLINE mode to call cloud AI providers.")
+            )
+        }
         val providerOrder = when (request.taskProfile) {
             AiTaskProfile.CHAT_OR_VOICE_TEXT -> listOf(
                 AiProviderKind.GOOGLE_GEMINI,
@@ -283,9 +290,13 @@ class ApiRouterManager(
                 }
                 attemptedAnySlot = true
 
+                val startedMs = System.currentTimeMillis()
                 val attempt = executeWithRetry(provider, apiKey, index, request)
+                val latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
                 if (attempt.isSuccess) {
                     val response = attempt.getOrThrow()
+                    val estBytes = (request.prompt.length + request.systemInstruction.length + response.text.length).toLong()
+                    healthTracker?.recordRequest(provider, response.modelId, success = true, latencyMs = latencyMs, estimatedBytes = estBytes)
                     val isFallback = provider != primaryProvider
                     val fallbackNote = if (isFallback && !provider.supportsLiveNativeAudio) {
                         "Switched to ${provider.displayName} text fallback (Live voice stays on Google Gemini)."
@@ -306,6 +317,16 @@ class ApiRouterManager(
 
                 val err = attempt.exceptionOrNull()
                 lastError = err
+                val errCodeLabel = if (err is RouterHttpException) "HTTP_${err.httpCode}" else (err?.javaClass?.simpleName ?: "UnknownError")
+                healthTracker?.recordRequest(
+                    provider = provider,
+                    modelId = "",
+                    success = false,
+                    latencyMs = latencyMs,
+                    estimatedBytes = (request.prompt.length + request.systemInstruction.length).toLong(),
+                    errorCode = errCodeLabel,
+                    wasRateLimited = (err is RouterHttpException && err.httpCode == 429)
+                )
                 if (err is RouterHttpException) {
                     when (err.httpCode) {
                         429 -> slotCooldownUntilMs[slotId] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
@@ -380,21 +401,22 @@ class ApiRouterManager(
                     AiProviderKind.GROQ -> callOpenAiCompatible(
                         url = GROQ_CHAT_URL,
                         apiKey = apiKey,
-                        modelId = DEFAULT_GROQ_MODEL,
+                        modelId = healthTracker?.getModelOverride(AiProviderKind.GROQ) ?: DEFAULT_GROQ_MODEL,
                         request = request,
                         extraHeaders = emptyMap()
                     )
                     AiProviderKind.OPENROUTER -> callOpenAiCompatible(
                         url = OPENROUTER_CHAT_URL,
                         apiKey = apiKey,
-                        modelId = prefsRepo.readSync().openRouterModelId.ifBlank { MayaSettingsData.DEFAULT_OPENROUTER_MODEL },
+                        modelId = healthTracker?.getModelOverride(AiProviderKind.OPENROUTER)
+                            ?: prefsRepo.readSync().openRouterModelId.ifBlank { MayaSettingsData.DEFAULT_OPENROUTER_MODEL },
                         request = request,
                         extraHeaders = mapOf("X-Title" to "Maya AI Android")
                     )
                     AiProviderKind.HUGGING_FACE -> callOpenAiCompatible(
                         url = HF_CHAT_URL,
                         apiKey = apiKey,
-                        modelId = DEFAULT_HF_MODEL,
+                        modelId = healthTracker?.getModelOverride(AiProviderKind.HUGGING_FACE) ?: DEFAULT_HF_MODEL,
                         request = request,
                         extraHeaders = emptyMap()
                     )
@@ -448,7 +470,8 @@ class ApiRouterManager(
     }
 
     private fun callGemini(apiKey: String, request: RouterRequest): Pair<String, String> {
-        val modelId = prefsRepo.readSync().geminiModelId.ifBlank { MayaSettingsData.DEFAULT_GEMINI_REST_MODEL }
+        val modelId = healthTracker?.getModelOverride(AiProviderKind.GOOGLE_GEMINI)
+            ?: prefsRepo.readSync().geminiModelId.ifBlank { MayaSettingsData.DEFAULT_GEMINI_REST_MODEL }
         val payload = JSONObject().apply {
             if (request.systemInstruction.isNotBlank()) {
                 put("systemInstruction", JSONObject().apply {

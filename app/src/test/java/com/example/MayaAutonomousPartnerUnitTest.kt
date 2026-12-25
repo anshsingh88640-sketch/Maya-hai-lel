@@ -15,24 +15,29 @@ import org.junit.Test
 class MayaAutonomousPartnerUnitTest {
 
     @Test
-    fun masterBrain_containsAllFifteenSpecializedAgents() {
-        assertEquals(15, SpecializedAgent.entries.size)
+    fun masterBrain_containsAllTwentySpecializedAgents() {
+        assertEquals(20, SpecializedAgent.entries.size)
         val names = SpecializedAgent.entries.map { it.displayName }.toSet()
-        assertTrue("Master Supervisor Agent" in names)
-        assertTrue("Task Planner Agent" in names)
-        assertTrue("Research Agent" in names)
-        assertTrue("Coding Architect Agent" in names)
-        assertTrue("Coding Developer Agent" in names)
-        assertTrue("Code Review Agent" in names)
-        assertTrue("Testing & Debugging Agent" in names)
-        assertTrue("Security Agent" in names)
-        assertTrue("Android Automation Agent" in names)
-        assertTrue("YouTube Strategy Agent" in names)
-        assertTrue("Script & Content Agent" in names)
-        assertTrue("Video Workflow Agent" in names)
-        assertTrue("API Discovery Agent" in names)
-        assertTrue("API Integration Agent" in names)
-        assertTrue("Memory & Documentation Agent" in names)
+        assertTrue("Master Supervisor" in names)
+        assertTrue("Repository Research Agent" in names)
+        assertTrue("Code Analyst" in names)
+        assertTrue("Android Developer" in names)
+        assertTrue("Kotlin Developer" in names)
+        assertTrue("Python Developer" in names)
+        assertTrue("JavaScript Developer" in names)
+        assertTrue("GitHub Integration Agent" in names)
+        assertTrue("DevOps Agent" in names)
+        assertTrue("QA Engineer" in names)
+        assertTrue("Security Engineer" in names)
+        assertTrue("YouTube Research Agent" in names)
+        assertTrue("YouTube Script Agent" in names)
+        assertTrue("Video Production Agent" in names)
+        assertTrue("Video Editing Agent" in names)
+        assertTrue("SEO Agent" in names)
+        assertTrue("Analytics Agent" in names)
+        assertTrue("Automation Agent" in names)
+        assertTrue("Memory Agent" in names)
+        assertTrue("Recovery Agent" in names)
     }
 
     @Test

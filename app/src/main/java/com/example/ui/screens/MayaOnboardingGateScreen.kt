@@ -80,7 +80,10 @@ fun MayaOnboardingGateScreen(
     onStartAutoVadListening: () -> Unit,
     onTestVoiceMatch: () -> Unit,
     onClearVoiceSamples: () -> Unit,
-    onCompleteOnboarding: () -> Unit
+    onCompleteOnboarding: () -> Unit,
+    runtimeSnapshot: com.example.dev.RuntimeBootstrapSnapshot? = null,
+    onInstallInternalRuntime: () -> Unit = {},
+    onRecoverInternalRuntime: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val step1Done = permissionStatus.hasCoreRuntime &&
@@ -242,7 +245,64 @@ fun MayaOnboardingGateScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (runtimeSnapshot != null) {
+            val rtDone = runtimeSnapshot.state == com.example.dev.RuntimeInstallState.INSTALLED
+            OnboardingStepCard(
+                stepNumber = "3",
+                title = "Internal Runtime (No Termux Needed)",
+                isComplete = rtDone
+            ) {
+                Text(
+                    text = "Sets up Maya's private workspace inside app storage (~${runtimeSnapshot.estimatedSizeMb} MB, local setup uses 0 MB mobile data unless you add an optional bundle). Enables embedded Git (JGit) and JavaScript (Rhino) right on your phone. Android 15 keeps native ELF tools (CPython, full FFmpeg) in optional cloud workers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Status: ${runtimeSnapshot.state.label} — ${runtimeSnapshot.statusMessage}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (rtDone) StatusGreen else colors.onSurface
+                )
+                if (runtimeSnapshot.verifications.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Checks: ${runtimeSnapshot.verifications.count { it.passed }}/${runtimeSnapshot.verifications.size} passed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                if (!rtDone) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onInstallInternalRuntime,
+                            enabled = runtimeSnapshot.state != com.example.dev.RuntimeInstallState.INSTALLING &&
+                                runtimeSnapshot.state != com.example.dev.RuntimeInstallState.VERIFYING,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("install_internal_runtime_button")
+                        ) {
+                            Text(if (runtimeSnapshot.state == com.example.dev.RuntimeInstallState.INSTALLING) "Installing…" else "Install Runtime")
+                        }
+                        if (runtimeSnapshot.state == com.example.dev.RuntimeInstallState.INTERRUPTED_RECOVERABLE ||
+                            runtimeSnapshot.state == com.example.dev.RuntimeInstallState.FAILED
+                        ) {
+                            OutlinedButton(
+                                onClick = onRecoverInternalRuntime,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("Recover")
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+        }
 
         Button(
             onClick = onCompleteOnboarding,

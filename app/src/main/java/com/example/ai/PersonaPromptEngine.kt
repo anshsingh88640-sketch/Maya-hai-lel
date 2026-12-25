@@ -172,7 +172,7 @@ object PersonaPromptEngine {
         // 6. Connectivity-lost or missing API key notice per locked persona
         return when (persona) {
             MayaPersona.DOST ->
-                "Arre Ansh, abhi internet ya Gemini API key missing lag rahi hai — offline device controls aur FFmpeg Studio chal rahe hain, bas key save kar de toh live Aoede voice mein mast baatein karenge! ⚡"
+                "Arre Ansh, abhi internet ya Gemini API key missing lag rahi hai — offline device controls aur local workspace tools chal rahe hain, bas key save kar de toh live Aoede voice mein mast baatein karenge! ⚡"
             MayaPersona.GF ->
                 "Aww jaan, abhi internet ya Gemini key connect nahi ho paayi — offline controls ready hain, bas Settings mein Gemini key save kar do phir Aoede voice mein dil se baatein karenge babu! 💖"
             MayaPersona.BIWI ->

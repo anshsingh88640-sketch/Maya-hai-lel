@@ -70,6 +70,8 @@ import com.example.security.MayaWakeLockActivity
 import com.example.data.MayaSettingsData
 import com.example.data.SecurePreferencesRepository
 import com.example.db.MayaMemoryRepository
+import com.example.memory.sdcard.MessageRole
+import com.example.memory.sdcard.SdCardConversationMemoryEngine
 import com.example.engines.CreatorFocusRoutineEngine
 import com.example.engines.CreatorMediaEngine
 import com.example.engines.DocsAndFilesEngine
@@ -235,6 +237,7 @@ class MayaAssistantService : Service() {
 
     private lateinit var prefsRepo: SecurePreferencesRepository
     private lateinit var memoryRepo: MayaMemoryRepository
+    private lateinit var sdMemoryEngine: SdCardConversationMemoryEngine
     private lateinit var apiRouterManager: ApiRouterManager
     private lateinit var audioEngine: MayaAudioEngine
     private lateinit var geminiRest: GeminiRestClient
@@ -328,6 +331,10 @@ class MayaAssistantService : Service() {
         isServiceRunning = true
         prefsRepo = SecurePreferencesRepository(applicationContext)
         memoryRepo = MayaMemoryRepository(applicationContext)
+        sdMemoryEngine = SdCardConversationMemoryEngine.getInstance(applicationContext)
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { sdMemoryEngine.refreshStatusAndAutoSync() }
+        }
         biometricEngine = VoiceLockManager(applicationContext)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -492,9 +499,23 @@ class MayaAssistantService : Service() {
             onMayaTurnComplete = {
                 audioEngine.markLiveTurnAudioComplete()
                 activeMayaTurnStarted = false
+                val finalUser: String
+                val finalMaya: String
                 synchronized(liveTranscriptLock) {
+                    finalUser = liveInputTranscriptBuf.toString().trim()
+                    finalMaya = liveOutputTranscriptBuf.toString().trim()
                     liveOutputTranscriptBuf.clear()
                     liveInputTranscriptBuf.clear()
+                }
+                if (::sdMemoryEngine.isInitialized && (finalUser.isNotBlank() || finalMaya.isNotBlank())) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        if (finalUser.isNotBlank()) {
+                            runCatching { sdMemoryEngine.saveMessageAuto(MessageRole.USER, finalUser) }
+                        }
+                        if (finalMaya.isNotBlank()) {
+                            runCatching { sdMemoryEngine.saveMessageAuto(MessageRole.MAYA, finalMaya) }
+                        }
+                    }
                 }
             },
             onMayaInterrupted = {
@@ -1388,6 +1409,11 @@ class MayaAssistantService : Service() {
             }
             updateOverlaySubtitle(text)
         }
+        if (::sdMemoryEngine.isInitialized && text.isNotBlank()) {
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching { sdMemoryEngine.saveMessageAuto(MessageRole.MAYA, text) }
+            }
+        }
         activeSpeakJob = serviceScope.launch(Dispatchers.IO) {
             // 1. Primary: Stream live over internet via Gemini Live WebSocket (Aoede voice)
             if (::liveAudioClient.isInitialized && liveAudioClient.isLiveSessionReady) {
@@ -1531,14 +1557,23 @@ class MayaAssistantService : Service() {
     }
 
     private fun runLiveFfmpegVerification() {
+        val localFfmpeg = listOf(
+            "/system/bin/ffmpeg",
+            "/system/xbin/ffmpeg",
+            "/data/data/com.termux/files/usr/bin/ffmpeg"
+        ).any { path -> java.io.File(path).let { it.exists() && it.canExecute() } }
         MayaRuntimeBus.update { snap ->
             snap.copy(
-                isFfmpegReady = false,
+                isFfmpegReady = localFfmpeg,
                 verification = snap.verification.copy(
                     ffmpegStudio = EngineCheckItem(
-                        phase = EngineVerifyPhase.VERIFIED,
-                        badgeLabel = "LITE BUILD",
-                        detailText = "Legacy offline video editor was removed to keep the APK lean and responsive."
+                        phase = if (localFfmpeg) EngineVerifyPhase.VERIFIED else EngineVerifyPhase.UNVERIFIED,
+                        badgeLabel = if (localFfmpeg) "LOCAL READY" else "CLOUD ONLY",
+                        detailText = if (localFfmpeg) {
+                            "Local FFmpeg binary detected and executable."
+                        } else {
+                            "FFmpeg is not bundled locally in the APK. Rendering routes to GitHub Actions (youtube-automation.yml)."
+                        }
                     )
                 )
             )
@@ -2050,6 +2085,10 @@ class MayaAssistantService : Service() {
         }
 
         serviceScope.launch(Dispatchers.IO) {
+            // Auto-save every USER message to SD Card Permanent Conversation Memory (offline-safe, deduped)
+            if (::sdMemoryEngine.isInitialized && userText.isNotBlank()) {
+                runCatching { sdMemoryEngine.saveMessageAuto(MessageRole.USER, userText) }
+            }
             // Persist meaningful emotional events in Room Emotional Memory Journal
             val note = soul.memoryJournalNote
             val cat = soul.memoryJournalCategory
@@ -2125,8 +2164,27 @@ class MayaAssistantService : Service() {
                 return@launch
             }
 
+            // Retrieve grounded SD card conversation memory if query asks about past conversations/decisions/projects
+            val sdMemoryBlock = if (::sdMemoryEngine.isInitialized) {
+                runCatching { sdMemoryEngine.retrievePromptContextIfRelevant(userText) }.getOrDefault("")
+            } else ""
+
             // 3. Separate text chat routing from Live WebSocket voice!
             if (!isNetworkOnline()) {
+                if (sdMemoryBlock.isNotBlank() && ::sdMemoryEngine.isInitialized) {
+                    val offlineHits = runCatching { sdMemoryEngine.searchOffline(userText, limit = 3) }.getOrNull()
+                    val verified = offlineHits?.verifiedOriginalMessages.orEmpty()
+                    val offlineReply = if (verified.isNotEmpty()) {
+                        val top = verified.first()
+                        "Offline SD card archive se mila (${top.message.dateIso}, ${top.message.role}): \"${top.message.exactText.take(180)}\"" +
+                            if (verified.size > 1) " • Aur ${verified.size - 1} aur verified record(s) SD Mem tab mein hain." else ""
+                    } else {
+                        "Maine offline SD card memory search ki, par '$userText' se koi verified purana message nahi mila."
+                    }
+                    refreshHybridConnectionState()
+                    speakMayaReply(offlineReply, MayaBhaavTag.CARING)
+                    return@launch
+                }
                 val offlineNotice = "Ansh, abhi internet offline lag raha hai — offline phone controls, Docs, Creator templates aur Scheduler chalte rahenge."
                 refreshHybridConnectionState()
                 speakMayaReply(offlineNotice, MayaBhaavTag.CARING)
@@ -2149,7 +2207,8 @@ class MayaAssistantService : Service() {
                         statusBanner = null
                     )
                 }
-                if (liveAudioClient.sendTextTurn(userText, queueIfConnecting = false)) {
+                val livePrompt = if (sdMemoryBlock.isNotBlank()) "$sdMemoryBlock\n\nUser: $userText" else userText
+                if (liveAudioClient.sendTextTurn(livePrompt, queueIfConnecting = false)) {
                     return@launch
                 }
             }
@@ -2162,13 +2221,16 @@ class MayaAssistantService : Service() {
             val enabledSkillsBlock = runCatching {
                 memoryRepo.buildEnabledSkillsPromptBlock(userText)
             }.getOrDefault("")
-            val systemPrompt = MayaSentientSoulEngine.buildSentientGeminiSystemPrompt(
+            val baseSystemPrompt = MayaSentientSoulEngine.buildSentientGeminiSystemPrompt(
                 persona = persona,
                 analysis = soul,
                 emotionalJournalMemories = emotionalMemories,
                 activeAppContext = MayaRuntimeBus.snapshot.value.activePackageContext,
                 enabledSkillsPromptBlock = enabledSkillsBlock
             )
+            val systemPrompt = if (sdMemoryBlock.isNotBlank()) {
+                "$baseSystemPrompt\n\n$sdMemoryBlock"
+            } else baseSystemPrompt
 
             MayaRuntimeBus.update {
                 it.copy(
@@ -2734,10 +2796,11 @@ class MayaAssistantService : Service() {
     }
 
     /**
-     * Omnichannel Smart Auto-Reply (Busy Mode ON):
-     * Sends incoming 1-on-1 WhatsApp / WhatsApp Business / Instagram / personal Gmail messages to
-     * Gemini (`gemini-2.5-flash`) with sender history & busy context, then dispatches silently via
-     * `RemoteInput` without waking the screen (or drafts & logs Gmail emails lacking inline reply).
+     * Context-Aware Smart Auto-Reply (Part 9 Repair):
+     * Classifies incoming message intent (urgent, business inquiry, question, greeting, follow-up, chat),
+     * routes through `ApiRouterManager` (Gemini -> Groq -> OpenRouter -> HF) preserving active persona tone,
+     * verifies the reply to block generic "Ansh is busy" spam & unverified call promises, and alerts Ansh
+     * for high-priority messages without interrupting active background tasks.
      */
     private fun handleBusyModeOmnichannelAutoReply(
         record: IncomingMessageRecord,
@@ -2746,52 +2809,68 @@ class MayaAssistantService : Service() {
     ) {
         serviceScope.launch(Dispatchers.IO) {
             currentSettings = prefsRepo.readSync()
-            val historyBlock = if (history.isEmpty()) {
-                "No prior turns."
-            } else {
-                history.takeLast(5).joinToString("\n")
+            val classified = com.example.engines.ContextAwareBusyModeEngine.classify(
+                sender = record.sender,
+                subject = record.subject,
+                text = record.text,
+                isOtp = MayaNotificationListener.containsOtpSensitiveData(record.text, record.subject)
+            )
+            if (classified.intent == com.example.engines.IncomingIntent.AUTOMATED_OR_OTP) {
+                return@launch
             }
 
+            val historyBlock = if (history.isEmpty()) "No prior turns." else history.takeLast(6).joinToString("\n")
             val prompt = buildString {
                 appendLine("App: ${record.appName}")
                 appendLine("Sender: ${record.sender}")
                 if (record.subject.isNotBlank()) appendLine("Subject: ${record.subject}")
-                appendLine("Ansh's current status: $reason")
+                appendLine("Detected intent: ${classified.intent.name} (${classified.reasonTag})")
                 appendLine("Recent conversation context:")
                 appendLine(historyBlock)
                 appendLine("Latest incoming message: \"${record.text}\"")
-                append("Write a single natural, polite, human-like 1 to 2 sentence reply on Ansh's behalf.")
+                append("Write a natural, helpful 1 to 2 sentence reply matching the actual message.")
             }
 
-            val sysInstruction = buildString {
-                appendLine("You are replying silently on Ansh Malik's behalf while he is busy.")
-                appendLine("RULES:")
-                appendLine("1. Match tone to the sender: warm & respectful Hinglish/English for elders, Mummy/Papa, Sir/Ma'am, or clients; casual friendly Hinglish for friends.")
-                appendLine("2. Politely mention Ansh is busy right now and answer basic questions naturally if helpful.")
-                appendLine("3. Keep it strictly 1 to 2 short natural sentences. Zero quotes around the reply, zero markdown, zero 'As an AI' disclaimer.")
-            }
+            val sysInstruction = com.example.engines.ContextAwareBusyModeEngine.buildSystemInstruction(
+                persona = currentSettings.activePersona,
+                classified = classified,
+                busyContext = reason
+            )
 
-            val generatedReply = if (currentSettings.hasGeminiKey && isNetworkOnline()) {
-                geminiRest.generateText(
-                    apiKey = currentSettings.geminiApiKey,
-                    prompt = prompt,
-                    systemInstruction = sysInstruction,
-                    preferredModel = currentSettings.geminiModelId
-                ).getOrNull()?.trim()?.trim('"')?.takeIf { it.isNotBlank() }
+            val rawCandidate = if (apiRouterManager.hasAnyConfiguredProvider() && isNetworkOnline()) {
+                apiRouterManager.route(
+                    RouterRequest(
+                        prompt = prompt,
+                        systemInstruction = sysInstruction,
+                        taskProfile = AiTaskProfile.CHAT_OR_VOICE_TEXT,
+                        maxTokens = 140,
+                        temperature = 0.55
+                    )
+                ).getOrNull()?.text
             } else {
                 null
-            } ?: MayaNotificationListener.buildLocalFallbackAwayReply(record.sender, record.text, reason)
+            }
+
+            val verifiedReply = com.example.engines.ContextAwareBusyModeEngine.verifyOrRefineReply(
+                candidate = rawCandidate,
+                sender = record.sender,
+                incomingText = record.text,
+                classified = classified
+            )
+            if (verifiedReply.isBlank()) return@launch
 
             if (record.supportsInlineReply) {
-                val result = MayaNotificationListener.replyToRecord(record, generatedReply)
+                val result = MayaNotificationListener.replyToRecord(record, verifiedReply)
                 if (result.startsWith("Replied")) {
-                    MayaNotificationListener.recordBusyAutoReply(record, generatedReply)
-                    Log.i(TAG, "Silent Busy Mode auto-reply sent to ${record.sender} on ${record.appName}.")
+                    MayaNotificationListener.recordBusyAutoReply(record, verifiedReply)
+                    Log.i(TAG, "Context-aware reply sent to ${record.sender} [${classified.intent}] on ${record.appName}.")
                 }
             } else {
-                // Gmail / email without direct inline reply: save draft for summary & notify softly if important
-                MayaNotificationListener.recordBusyEmailDraft(record, generatedReply)
-                Log.i(TAG, "Busy Mode email draft prepared for ${record.sender} (${record.appName}).")
+                MayaNotificationListener.recordBusyEmailDraft(record, verifiedReply)
+                Log.i(TAG, "Context-aware email draft saved for ${record.sender} [${classified.intent}].")
+            }
+            if (classified.shouldNotifyAnsh) {
+                MayaNotificationListener.onUrgentMessageBypass?.invoke(record)
             }
         }
     }

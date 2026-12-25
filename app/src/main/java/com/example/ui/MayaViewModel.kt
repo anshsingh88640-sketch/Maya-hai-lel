@@ -9,17 +9,32 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiProviderKind
+import com.example.ai.ApiHealthTracker
 import com.example.ai.ApiRouterManager
 import com.example.ai.GeminiRestClient
+import com.example.ai.NetworkUsageSnapshot
 import com.example.audio.EnrolledVoiceProfile
 import com.example.audio.VoiceLockManager
+import com.example.data.DeviceResourceSnapshot
 import com.example.data.MayaSettingsData
 import com.example.data.MayaWorkspaceManager
+import com.example.data.OfflineDataManager
 import com.example.data.SafBackupManager
 import com.example.data.SecurePreferencesRepository
 import com.example.data.TaskHistoryAndReportsStore
 import com.example.data.TaskHistoryRecord
 import com.example.data.WorkspaceHealthSummary
+import com.example.dev.AutoSetupCoordinator
+import com.example.dev.AutoSetupReport
+import com.example.dev.LocalDevRuntimeEngine
+import com.example.dev.LocalRuntimeSnapshot
+import com.example.dev.ManagedBackgroundTask
+import com.example.dev.RecoveryCheckpoint
+import com.example.dev.SelfDevAuditSnapshot
+import com.example.dev.SelfDevelopmentEngine
+import com.example.dev.TerminalEntry
+import com.example.dev.WorkspaceFileItem
 import com.example.db.ExpenseEntity
 import com.example.db.ImportantVaultEntity
 import com.example.db.IndexedDocumentEntity
@@ -63,7 +78,29 @@ import com.example.repos.RepositoryHubManager
 import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
 import com.example.security.UniversalPermissionCenter
+import com.example.engines.ComputerUseEngine
+import com.example.engines.ComputerUseState
+import com.example.github.GitHubArtifactInfo
+import com.example.github.GitHubAutonomousEngine
+import com.example.github.GitHubSearchRepoItem
 import com.example.github.GitHubSkillManager
+import com.example.github.GitHubWorkflowInfo
+import com.example.github.GitHubWorkflowRunInfo
+import com.example.github.RepoDeepAnalysisReport
+import com.example.youtube.department.GoogleServiceProbeResult
+import com.example.youtube.department.PolicyAuditResult
+import com.example.youtube.department.YouTubeAnalyticsReportRow
+import com.example.youtube.department.YouTubeCalendarItem
+import com.example.youtube.department.YouTubeCommentItem
+import com.example.youtube.department.YouTubeGoogleServicesClient
+import com.example.youtube.department.YouTubePolicyChecker
+import com.example.memory.sdcard.ConversationRecord
+import com.example.memory.sdcard.MemorySearchResult
+import com.example.memory.sdcard.SdBackupMetadata
+import com.example.memory.sdcard.SdCardConversationMemoryEngine
+import com.example.memory.sdcard.SdCardStatus
+import com.example.memory.sdcard.SdMemoryStats
+import com.example.memory.sdcard.StoredMessageRecord
 import com.example.model.MayaLiveSnapshot
 import com.example.model.MayaPersona
 import com.example.model.MayaRuntimeBus
@@ -134,19 +171,94 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = SecurePreferencesRepository(appContext)
     private val memoryRepo = MayaMemoryRepository(appContext)
     private val safBackupManager = SafBackupManager(appContext, memoryRepo, prefsRepo)
-    val apiRouterManager = ApiRouterManager(prefsRepo)
+    val apiHealthTracker = ApiHealthTracker(appContext)
+    val workspaceManager = MayaWorkspaceManager(appContext)
+    val sdMemoryEngine = SdCardConversationMemoryEngine.getInstance(appContext)
+    val offlineDataManager = OfflineDataManager(appContext, workspaceManager, apiHealthTracker)
+    val apiRouterManager = ApiRouterManager(
+        prefsRepo = prefsRepo,
+        healthTracker = apiHealthTracker,
+        isOfflineModeEnabled = { offlineDataManager.isOfflineMode.value }
+    )
     private val knowledgeEngine = KnowledgeDocumentEngine(appContext, memoryRepo, apiRouterManager)
     private val creatorEngine = CreatorWorkspaceEngine(apiRouterManager)
     val creatorPipeline = YouTubeCreatorPipeline(appContext)
     val businessCenter = BusinessCommandCenter(appContext)
     val integrationManager = ApiIntegrationManager(appContext, prefsRepo)
-    val workspaceManager = MayaWorkspaceManager(appContext)
     val taskHistoryStore = TaskHistoryAndReportsStore(appContext, workspaceManager)
     val gitHubSkillManager = GitHubSkillManager(prefsRepo, memoryRepo, workspaceManager)
+    val gitHubAutonomousEngine = GitHubAutonomousEngine(prefsRepo, workspaceManager)
     val youTubeApiClient = com.example.youtube.YouTubeApiClient(prefsRepo)
+    val youTubeGoogleServices = YouTubeGoogleServicesClient(prefsRepo)
+    val realGitEngine = com.example.github.RealGitEngine(prefsRepo)
+    val embeddedJsEngine = com.example.dev.EmbeddedJsRuntimeEngine()
+    val nodeBridge = com.example.dev.NodeMobileBridge(appContext, embeddedJsEngine)
+    val localDevRuntime = LocalDevRuntimeEngine(appContext, workspaceManager, realGitEngine, embeddedJsEngine)
+    val medePackageManager = com.example.dev.MedePackageManager(appContext, workspaceManager)
+    val medeTerminalManager = com.example.dev.MedeTerminalSessionManager(
+        workspaceManager = workspaceManager,
+        packageManager = medePackageManager,
+        gitEngine = realGitEngine,
+        jsEngine = embeddedJsEngine,
+        nodeBridge = nodeBridge
+    )
+    val runtimeBootstrap = com.example.dev.InternalRuntimeBootstrapManager(
+        context = appContext,
+        packageManager = medePackageManager,
+        gitEngine = realGitEngine,
+        jsEngine = embeddedJsEngine
+    )
+    val autonomousBuildSystem = com.example.dev.AutonomousBuildSystem(
+        context = appContext,
+        packageManager = medePackageManager,
+        githubEngine = gitHubAutonomousEngine,
+        githubSkillManager = gitHubSkillManager
+    )
+    val controlEngine = com.example.dev.MayaAutonomousControlEngine(
+        terminal = medeTerminalManager,
+        packageManager = medePackageManager,
+        githubEngine = gitHubAutonomousEngine,
+        buildSystem = autonomousBuildSystem,
+        nodeBridge = nodeBridge
+    )
+    val planActObserveLoop = com.example.brain.PlanActObserveAgentLoop(
+        apiRouter = apiRouterManager,
+        memoryRepo = memoryRepo,
+        controlEngine = controlEngine,
+        nodeBridge = nodeBridge
+    )
+    val codingOrchestrator = com.example.dev.AutonomousCodingOrchestrator(
+        controlEngine = controlEngine,
+        jsEngine = embeddedJsEngine,
+        gitEngine = realGitEngine,
+        apiRouter = apiRouterManager,
+        taskHistory = taskHistoryStore
+    )
+    val localMediaEngine = com.example.youtube.department.LocalMediaEngine()
+    val autoSetupCoordinator = AutoSetupCoordinator(appContext, prefsRepo, workspaceManager, localDevRuntime, memoryRepo, youTubeApiClient)
+    val computerUseEngine = ComputerUseEngine(UniversalPermissionCenter)
+    val selfDevEngine = SelfDevelopmentEngine(workspaceManager, memoryRepo)
     val repoHubManager = RepositoryHubManager(appContext, workspaceManager, taskHistoryStore)
     val phoneAutomation = PhoneAutomationCoordinator(appContext)
-    val masterBrain = MasterBrainSupervisor(apiRouterManager, memoryRepo, creatorEngine, phoneAutomation, taskHistoryStore)
+    val masterBrain = MasterBrainSupervisor(
+        apiRouter = apiRouterManager,
+        memoryRepo = memoryRepo,
+        creatorEngine = creatorEngine,
+        phoneAutomation = phoneAutomation,
+        taskHistory = taskHistoryStore,
+        controlEngine = controlEngine,
+        githubEngine = gitHubAutonomousEngine,
+        packageManager = medePackageManager,
+        buildSystem = autonomousBuildSystem,
+        youtubeGoogleServices = youTubeGoogleServices,
+        sdMemoryEngine = sdMemoryEngine,
+        gitEngine = realGitEngine,
+        jsEngine = embeddedJsEngine,
+        runtimeBootstrap = runtimeBootstrap,
+        codingOrchestrator = codingOrchestrator,
+        nodeBridge = nodeBridge,
+        planActObserveLoop = planActObserveLoop
+    )
     private val schedulerEngine = SchedulerFocusEngine(appContext)
     private val geminiRestClient = GeminiRestClient(
         prefsRepo = prefsRepo,
@@ -263,6 +375,59 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     private val _historyQueryReply = MutableStateFlow<String?>(null)
     val historyQueryReply: StateFlow<String?> = _historyQueryReply.asStateFlow()
 
+    // Ecosystem rebuild StateFlows (Parts 2-12)
+    val terminalHistory: StateFlow<List<TerminalEntry>> = localDevRuntime.history
+    val terminalCwd: StateFlow<String> = localDevRuntime.cwdRelative
+    val localRuntimeSnapshot: StateFlow<LocalRuntimeSnapshot?> = localDevRuntime.runtimeSnapshot
+    val backgroundTasks: StateFlow<List<ManagedBackgroundTask>> = localDevRuntime.backgroundTasks
+    val autoSetupReport: StateFlow<AutoSetupReport?> = autoSetupCoordinator.report
+    val isAutoSetupRunning: StateFlow<Boolean> = autoSetupCoordinator.isRunning
+    private val _workspaceFiles = MutableStateFlow<List<WorkspaceFileItem>>(emptyList())
+    val workspaceFiles: StateFlow<List<WorkspaceFileItem>> = _workspaceFiles.asStateFlow()
+
+    val networkUsageSnapshot: StateFlow<NetworkUsageSnapshot> = offlineDataManager.networkUsage
+    val isOfflineMode: StateFlow<Boolean> = offlineDataManager.isOfflineMode
+    val deviceResources: StateFlow<DeviceResourceSnapshot?> = offlineDataManager.deviceResources
+
+    val computerUseState: StateFlow<ComputerUseState> = computerUseEngine.state
+    val selfDevAudit: StateFlow<SelfDevAuditSnapshot?> = selfDevEngine.audit
+    val recoveryCheckpoints: StateFlow<List<RecoveryCheckpoint>> = selfDevEngine.checkpoints
+    val selfDevMessage: StateFlow<String> = selfDevEngine.lastActionMessage
+
+    private val _ghSearchResults = MutableStateFlow<List<GitHubSearchRepoItem>>(emptyList())
+    val ghSearchResults: StateFlow<List<GitHubSearchRepoItem>> = _ghSearchResults.asStateFlow()
+    private val _ghDeepAnalysis = MutableStateFlow<RepoDeepAnalysisReport?>(null)
+    val ghDeepAnalysis: StateFlow<RepoDeepAnalysisReport?> = _ghDeepAnalysis.asStateFlow()
+    private val _ghWorkflows = MutableStateFlow<List<GitHubWorkflowInfo>>(emptyList())
+    val ghWorkflows: StateFlow<List<GitHubWorkflowInfo>> = _ghWorkflows.asStateFlow()
+    private val _ghWorkflowRuns = MutableStateFlow<List<GitHubWorkflowRunInfo>>(emptyList())
+    val ghWorkflowRuns: StateFlow<List<GitHubWorkflowRunInfo>> = _ghWorkflowRuns.asStateFlow()
+    private val _ghRunArtifacts = MutableStateFlow<List<GitHubArtifactInfo>>(emptyList())
+    val ghRunArtifacts: StateFlow<List<GitHubArtifactInfo>> = _ghRunArtifacts.asStateFlow()
+
+    private val _ytServiceProbes = MutableStateFlow<List<GoogleServiceProbeResult>>(emptyList())
+    val ytServiceProbes: StateFlow<List<GoogleServiceProbeResult>> = _ytServiceProbes.asStateFlow()
+    private val _ytAnalyticsRows = MutableStateFlow<List<YouTubeAnalyticsReportRow>>(emptyList())
+    val ytAnalyticsRows: StateFlow<List<YouTubeAnalyticsReportRow>> = _ytAnalyticsRows.asStateFlow()
+    private val _ytComments = MutableStateFlow<List<YouTubeCommentItem>>(emptyList())
+    val ytComments: StateFlow<List<YouTubeCommentItem>> = _ytComments.asStateFlow()
+    private val _ytPolicyAudit = MutableStateFlow<PolicyAuditResult?>(null)
+    val ytPolicyAudit: StateFlow<PolicyAuditResult?> = _ytPolicyAudit.asStateFlow()
+    private val _ytCalendarItems = MutableStateFlow<List<YouTubeCalendarItem>>(emptyList())
+    val ytCalendarItems: StateFlow<List<YouTubeCalendarItem>> = _ytCalendarItems.asStateFlow()
+
+    // SD Card Permanent Conversation Memory StateFlows
+    val sdStatus: StateFlow<SdCardStatus> = sdMemoryEngine.sdStatus
+    val sdStats: StateFlow<SdMemoryStats> = sdMemoryEngine.stats
+    val sdConversations: StateFlow<List<ConversationRecord>> = sdMemoryEngine.conversations
+    val sdSearchResult: StateFlow<MemorySearchResult?> = sdMemoryEngine.lastSearchResult
+    val sdBackups: StateFlow<List<SdBackupMetadata>> = sdMemoryEngine.backups
+    val sdAlertBanner: StateFlow<String?> = sdMemoryEngine.alertBanner
+    private val _selectedSdConvId = MutableStateFlow<String?>(null)
+    val selectedSdConvId: StateFlow<String?> = _selectedSdConvId.asStateFlow()
+    private val _selectedSdConvMessages = MutableStateFlow<List<StoredMessageRecord>>(emptyList())
+    val selectedSdConvMessages: StateFlow<List<StoredMessageRecord>> = _selectedSdConvMessages.asStateFlow()
+
     private val _uiState = MutableStateFlow(MayaUiControlState())
     val uiState: StateFlow<MayaUiControlState> = _uiState.asStateFlow()
 
@@ -298,6 +463,8 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             MayaRuntimeBus.update {
                 it.copy(voiceGuardThresholdPct = (initial.voiceGuardSensitivity * 100f).roundToInt())
             }
+            // Refresh SD Card permanent memory status & auto-sync any encrypted offline queue
+            runCatching { sdMemoryEngine.refreshStatusAndAutoSync() }
         }
 
         // Observe voice-driven 15-Photo Study Teacher requests & hands-free Voice Q&A Revision answers
@@ -896,7 +1063,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 settingsFeedback = if (savedKey.isEmpty()) {
-                    "Gemini Key cleared — offline tools & FFmpeg Studio still active."
+                    "Gemini Key cleared — offline dev workspace & local tools still active."
                 } else {
                     "Key Saved (${savedKey.take(6)}...) — Discovering active Gemini models…"
                 },
@@ -1831,5 +1998,449 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         taskHistoryStore.clearHistory()
         _historyQueryReply.value = null
         _uiState.update { it.copy(hubStatusBanner = "Task history cleared.") }
+    }
+
+    // ==================== ECOSYSTEM REBUILD ACTIONS (PARTS 2–12) ====================
+
+    fun executeLocalTerminalCommand(command: String) {
+        viewModelScope.launch {
+            localDevRuntime.executeCommand(command)
+            _workspaceFiles.value = localDevRuntime.listWorkspaceFiles(localDevRuntime.cwdRelative.value)
+        }
+    }
+
+    fun probeLocalRuntime() {
+        viewModelScope.launch {
+            localDevRuntime.probeRuntime()
+            _workspaceFiles.value = localDevRuntime.listWorkspaceFiles(localDevRuntime.cwdRelative.value)
+            _uiState.update { it.copy(hubStatusBanner = "Local runtime binaries & Termux status updated.") }
+        }
+    }
+
+    fun refreshWorkspaceFiles() {
+        _workspaceFiles.value = localDevRuntime.listWorkspaceFiles(localDevRuntime.cwdRelative.value)
+    }
+
+    fun scaffoldLocalProject(name: String, kind: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = localDevRuntime.createProjectScaffold(name, kind)
+            _workspaceFiles.value = localDevRuntime.listWorkspaceFiles(localDevRuntime.cwdRelative.value)
+            val msg = res.fold(
+                onSuccess = { "Created $kind workspace project '${it.name}'." },
+                onFailure = { "Project create failed: ${it.message}" }
+            )
+            _uiState.update { it.copy(hubStatusBanner = msg) }
+        }
+    }
+
+    fun cancelLocalBackgroundTasks() {
+        localDevRuntime.cancelAllTrackedJobs()
+        _uiState.update { it.copy(hubStatusBanner = "All tracked background tasks cancelled.") }
+    }
+
+    fun runSequentialAutoSetup() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(hubStatusBanner = "Running sequential ecosystem diagnostics…") }
+            val report = autoSetupCoordinator.runFullSequentialDiagnostics()
+            _workspaceFiles.value = localDevRuntime.listWorkspaceFiles(localDevRuntime.cwdRelative.value)
+            _uiState.update {
+                it.copy(hubStatusBanner = "Setup report: ${report.verifiedCount} OK • ${report.warningCount} Warn • ${report.actionRequiredCount} Action needed.")
+            }
+        }
+    }
+
+    val runtimeBootstrapSnapshot: StateFlow<com.example.dev.RuntimeBootstrapSnapshot> = runtimeBootstrap.snapshot
+
+    fun installInternalRuntimeWithConsent() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(hubStatusBanner = "Installing Maya internal runtime (JGit, Rhino JS, private workspace)…") }
+            val snap = runtimeBootstrap.installInternalRuntime(userConsentGranted = true)
+            _uiState.update { it.copy(hubStatusBanner = snap.statusMessage) }
+        }
+    }
+
+    fun recoverInternalRuntime() {
+        viewModelScope.launch {
+            val snap = runtimeBootstrap.recoverOrRollback()
+            _uiState.update { it.copy(hubStatusBanner = snap.statusMessage) }
+        }
+    }
+
+    fun verifyInternalRuntime() {
+        viewModelScope.launch {
+            val checks = runtimeBootstrap.runVerificationSuite()
+            _uiState.update {
+                it.copy(hubStatusBanner = "Runtime check: ${checks.count { c -> c.passed }}/${checks.size} passed.")
+            }
+        }
+    }
+
+    fun setProviderModelOverride(provider: AiProviderKind, modelId: String) {
+        apiHealthTracker.setModelOverride(provider, modelId)
+        _uiState.update { it.copy(hubStatusBanner = "${provider.displayName} preferred model set to $modelId.") }
+    }
+
+    fun saveYouTubeClientSecret(secret: String) {
+        val clean = secret.trim()
+        if (clean.isBlank()) return
+        prefsRepo.saveEncryptedCustomSecret(YouTubeGoogleServicesClient.SLOT_OAUTH_CLIENT_SECRET, clean)
+        _uiState.update { it.copy(hubStatusBanner = "YouTube OAuth Client Secret encrypted & saved.") }
+    }
+
+    fun searchGitHubRepositories(query: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Searching GitHub repositories…") }
+            gitHubAutonomousEngine.searchRepositories(query).fold(
+                onSuccess = { list ->
+                    _ghSearchResults.value = list
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Found ${list.size} repositories for '$query'.") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "GitHub search failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun deepAnalyzeGitHubRepo(repoInput: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Deep-analyzing $repoInput…") }
+            gitHubAutonomousEngine.analyzeRepositoryDeep(repoInput).fold(
+                onSuccess = { report ->
+                    _ghDeepAnalysis.value = report
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Deep audit saved for ${report.fullName}.") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Deep audit failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun loadGitHubActionsInfo(repoInput: String) {
+        val settingsData = prefsRepo.readSync()
+        val resolved = repoInput.trim().ifBlank {
+            if (settingsData.githubRepoOwner.isNotBlank() && settingsData.githubRepoName.isNotBlank()) {
+                "${settingsData.githubRepoOwner}/${settingsData.githubRepoName}"
+            } else ""
+        }
+        if (resolved.isBlank()) {
+            _uiState.update { it.copy(hubStatusBanner = "Enter owner/repo or configure default GitHub repo in Settings.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Loading GitHub Actions for $resolved…") }
+            val wf = gitHubAutonomousEngine.listWorkflows(resolved).getOrDefault(emptyList())
+            val runs = gitHubAutonomousEngine.listWorkflowRuns(resolved).getOrDefault(emptyList())
+            _ghWorkflows.value = wf
+            _ghWorkflowRuns.value = runs
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Loaded ${wf.size} workflow(s) and ${runs.size} run(s) from $resolved.") }
+        }
+    }
+
+    fun loadGitHubRunArtifacts(repoInput: String, runId: Long) {
+        val s = prefsRepo.readSync()
+        val resolved = repoInput.trim().ifBlank { "${s.githubRepoOwner}/${s.githubRepoName}" }
+        viewModelScope.launch {
+            gitHubAutonomousEngine.listRunArtifacts(resolved, runId).fold(
+                onSuccess = { list ->
+                    _ghRunArtifacts.value = list
+                    _uiState.update { it.copy(hubStatusBanner = "Loaded ${list.size} artifact(s) for run #$runId.") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(hubStatusBanner = "Artifacts failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun rerunGitHubFailedJobs(repoInput: String, runId: Long) {
+        val s = prefsRepo.readSync()
+        val resolved = repoInput.trim().ifBlank { "${s.githubRepoOwner}/${s.githubRepoName}" }
+        viewModelScope.launch {
+            val msg = gitHubAutonomousEngine.rerunFailedJobs(resolved, runId)
+                .getOrElse { "Rerun failed: ${it.message}" }
+            _uiState.update { it.copy(hubStatusBanner = msg) }
+        }
+    }
+
+    fun probeYouTubeGoogleServices() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Probing Google APIs…") }
+            val reporting = youTubeGoogleServices.probeReportingApi()
+            val drive = youTubeGoogleServices.probeGoogleDriveFiles()
+            val analyticsRes = youTubeGoogleServices.fetchAnalyticsLast28Days()
+            val analyticsProbe = GoogleServiceProbeResult(
+                serviceName = "YouTube Analytics API v2",
+                connected = analyticsRes.isSuccess,
+                detail = analyticsRes.fold(
+                    onSuccess = { "Connected ✓ (${it.size} days returned)" },
+                    onFailure = { it.message ?: "OAuth scope missing" }
+                )
+            )
+            analyticsRes.getOrNull()?.let { _ytAnalyticsRows.value = it }
+            _ytServiceProbes.value = listOf(analyticsProbe, reporting, drive)
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Google services probe completed.") }
+        }
+    }
+
+    fun fetchYouTubeAnalytics28d() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Fetching real 28d YouTube analytics…") }
+            youTubeGoogleServices.fetchAnalyticsLast28Days().fold(
+                onSuccess = { rows ->
+                    _ytAnalyticsRows.value = rows
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Fetched ${rows.size} real analytics day rows.") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Analytics error: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun fetchYouTubeComments(videoId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Fetching video comments…") }
+            youTubeGoogleServices.fetchRecentVideoComments(videoId).fold(
+                onSuccess = { list ->
+                    _ytComments.value = list
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Fetched ${list.size} comment(s).") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Comments error: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun exportYouTubeSheetReport(title: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Creating Google Sheet report…") }
+            val rows = buildList {
+                add(listOf("Date", "Views", "WatchMinutes", "AvgViewSec", "SubsGained"))
+                _ytAnalyticsRows.value.forEach { r ->
+                    add(listOf(r.date, r.views.toString(), r.estimatedMinutesWatched.toString(), r.averageViewDurationSec.toString(), r.subscribersGained.toString()))
+                }
+            }
+            val msg = youTubeGoogleServices.createGoogleSheetReport(title, rows)
+                .getOrElse { "Sheets export error: ${it.message}" }
+            _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = msg) }
+        }
+    }
+
+    fun runYouTubePolicyCheck(title: String, description: String, script: String) {
+        _ytPolicyAudit.value = YouTubePolicyChecker.auditDraft(title, description, script)
+    }
+
+    fun addYouTubeCalendarItem(title: String, dateIso: String) {
+        _ytCalendarItems.update {
+            (listOf(YouTubeCalendarItem(title = title, targetDateIso = dateIso)) + it).take(30)
+        }
+    }
+
+    fun observeComputerUseScreen() {
+        computerUseEngine.observeScreen()
+    }
+
+    fun runComputerUseAction(actionType: String, target: String, valueText: String) {
+        viewModelScope.launch {
+            computerUseEngine.runGuidedAction(actionType, target, valueText, userExplicitlyApproved = false)
+        }
+    }
+
+    fun clearComputerUseLog() = computerUseEngine.clearLog()
+
+    fun setOfflineMode(enabled: Boolean) {
+        offlineDataManager.setOfflineMode(enabled)
+        _uiState.update { it.copy(hubStatusBanner = if (enabled) "Offline Mode ON — cloud API calls paused." else "Online Mode ON — API routing enabled.") }
+    }
+
+    fun refreshDeviceResources() {
+        viewModelScope.launch {
+            offlineDataManager.refreshResourceSnapshot()
+        }
+    }
+
+    fun resetDataUsageCounters() {
+        offlineDataManager.resetDataUsageCounters()
+        _uiState.update { it.copy(hubStatusBanner = "API data usage counters reset.") }
+    }
+
+    fun refreshSelfDevAudit() {
+        viewModelScope.launch { selfDevEngine.refreshAudit() }
+    }
+
+    fun createSelfDevCheckpoint(label: String) {
+        viewModelScope.launch {
+            selfDevEngine.createRecoveryCheckpoint(label).fold(
+                onSuccess = { cp -> _uiState.update { it.copy(hubStatusBanner = "Checkpoint saved: ${cp.label} (sha:${cp.manifestHash})") } },
+                onFailure = { err -> _uiState.update { it.copy(hubStatusBanner = "Checkpoint failed: ${err.message}") } }
+            )
+        }
+    }
+
+    fun generateSelfDevModule(name: String, kind: String) {
+        viewModelScope.launch {
+            selfDevEngine.generateSandboxModule(name, kind).fold(
+                onSuccess = { f -> _uiState.update { it.copy(hubStatusBanner = "Sandbox draft created: ${f.name}") } },
+                onFailure = { err -> _uiState.update { it.copy(hubStatusBanner = "Scaffold failed: ${err.message}") } }
+            )
+        }
+    }
+
+    fun rollbackSelfDevCheckpoint(checkpointId: String) {
+        viewModelScope.launch {
+            val msg = selfDevEngine.rollbackToCheckpoint(checkpointId)
+                .getOrElse { "Rollback failed: ${it.message}" }
+            _uiState.update { it.copy(hubStatusBanner = msg) }
+        }
+    }
+
+    // ==================== SD CARD PERMANENT CONVERSATION MEMORY ====================
+
+    fun onSdMemoryFolderPicked(treeUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Verifying SD card MayaMemory folder structure…") }
+            sdMemoryEngine.authorizeAndSetupFolder(treeUri).fold(
+                onSuccess = { status ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = status.statusMessage) }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "SD folder setup failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun refreshSdMemoryStatus() {
+        viewModelScope.launch {
+            val status = sdMemoryEngine.refreshStatusAndAutoSync()
+            _uiState.update { it.copy(hubStatusBanner = status.statusMessage) }
+        }
+    }
+
+    fun syncSdMemoryQueue() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Syncing encrypted offline queue to SD card…") }
+            val count = sdMemoryEngine.syncPendingQueueToSdCard()
+            _uiState.update {
+                it.copy(
+                    isHubBusy = false,
+                    hubStatusBanner = if (count > 0) "Synced & verified $count queued record(s) on SD card ✓" else "No pending records synced (check SD card connection)."
+                )
+            }
+        }
+    }
+
+    fun searchSdMemory(query: String, project: String?, startDate: String?, endDate: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Searching offline SD memory SQLite + FTS4…") }
+            val res = sdMemoryEngine.searchOffline(
+                query = query,
+                projectFilter = project,
+                startDateIso = startDate,
+                endDateIso = endDate
+            )
+            _uiState.update {
+                it.copy(
+                    isHubBusy = false,
+                    hubStatusBanner = "Found ${res.verifiedOriginalMessages.size} verified original(s), ${res.generatedSummaries.size} summary(ies)."
+                )
+            }
+        }
+    }
+
+    fun selectSdConversation(conversationId: String) {
+        if (_selectedSdConvId.value == conversationId) {
+            _selectedSdConvId.value = null
+            _selectedSdConvMessages.value = emptyList()
+            return
+        }
+        _selectedSdConvId.value = conversationId
+        viewModelScope.launch {
+            _selectedSdConvMessages.value = sdMemoryEngine.getConversationHistory(conversationId)
+        }
+    }
+
+    fun verifySdMemoryIntegrity() {
+        viewModelScope.launch {
+            val (ok, detail) = sdMemoryEngine.verifyIntegrityNow()
+            _uiState.update {
+                it.copy(hubStatusBanner = if (ok) "SQLite integrity OK ✓ ($detail)" else "Integrity issue: $detail")
+            }
+        }
+    }
+
+    fun compressSdMemoryArchives() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Compressing older conversation archives (GZIP+AES)…") }
+            sdMemoryEngine.compressOlderArchives(olderThanDays = 30).fold(
+                onSuccess = { count ->
+                    _uiState.update {
+                        it.copy(
+                            isHubBusy = false,
+                            hubStatusBanner = if (count > 0) "Compressed $count older archive(s) onto SD card (originals kept in SQLite)." else "No conversations older than 30 days to compress."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Compress failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun createSdMemoryBackup() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Creating encrypted SD card backup…") }
+            sdMemoryEngine.createManualBackup().fold(
+                onSuccess = { meta ->
+                    _uiState.update {
+                        it.copy(
+                            isHubBusy = false,
+                            hubStatusBanner = "Backup saved: ${meta.fileName} (${meta.messageCount} msgs, sha:${meta.sha256Checksum.take(10)})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Backup failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun restoreSdMemoryBackup() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHubBusy = true, hubStatusBanner = "Restoring & deduplicating latest SD backup…") }
+            sdMemoryEngine.restoreLatestBackup().fold(
+                onSuccess = { msg -> _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = msg) } },
+                onFailure = { err -> _uiState.update { it.copy(isHubBusy = false, hubStatusBanner = "Restore failed: ${err.message}") } }
+            )
+        }
+    }
+
+    fun exportSdMemoryJson() {
+        viewModelScope.launch {
+            sdMemoryEngine.exportUnencryptedReportJson().fold(
+                onSuccess = { file ->
+                    _uiState.update { it.copy(hubStatusBanner = "Exported conversation JSON: ${file.name}") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(hubStatusBanner = "Export failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun deleteSdConversation(conversationId: String) {
+        viewModelScope.launch {
+            sdMemoryEngine.deleteConversationByUser(conversationId)
+            if (_selectedSdConvId.value == conversationId) {
+                _selectedSdConvId.value = null
+                _selectedSdConvMessages.value = emptyList()
+            }
+            _uiState.update { it.copy(hubStatusBanner = "Conversation deleted by user request.") }
+        }
     }
 }

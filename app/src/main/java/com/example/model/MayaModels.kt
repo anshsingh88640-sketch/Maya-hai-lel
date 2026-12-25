@@ -225,9 +225,9 @@ data class EngineVerificationSnapshot(
         detailText = "Verifies continuous silent 16kHz AudioRecord + Hardware Acoustic Echo Cancellation (zero mic on/off beeps)."
     ),
     val ffmpegStudio: EngineCheckItem = EngineCheckItem(
-        phase = EngineVerifyPhase.VERIFIED,
-        badgeLabel = "LITE BUILD",
-        detailText = "Offline FFmpeg Video Editor removed in Stage 4 to shrink APK size & speed up builds."
+        phase = EngineVerifyPhase.UNVERIFIED,
+        badgeLabel = "CLOUD ONLY",
+        detailText = "FFmpeg is not bundled in the APK. Video rendering runs via GitHub Actions cloud worker (youtube-automation.yml)."
     )
 )
 

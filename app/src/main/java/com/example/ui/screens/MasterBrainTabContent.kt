@@ -56,7 +56,7 @@ fun MasterBrainTabContent(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            "Breaks complex goals across 15 specialized agents with bounded concurrency (max 3 parallel independent agents). Sensitive or external actions pause in Permission Center.",
+            "Breaks complex goals across 20 specialized agents with bounded concurrency (max 3 parallel independent agents). Sensitive or external actions pause in Permission Center.",
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant
         )

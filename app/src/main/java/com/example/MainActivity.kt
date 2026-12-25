@@ -121,6 +121,38 @@ class MainActivity : ComponentActivity() {
                 val latestDailyReport by viewModel.latestDailyReport.collectAsStateWithLifecycle()
                 val taskHistoryRecords by viewModel.taskHistoryRecords.collectAsStateWithLifecycle()
                 val historyQueryReply by viewModel.historyQueryReply.collectAsStateWithLifecycle()
+                val terminalHistory by viewModel.terminalHistory.collectAsStateWithLifecycle()
+                val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
+                val localRuntimeSnapshot by viewModel.localRuntimeSnapshot.collectAsStateWithLifecycle()
+                val workspaceFiles by viewModel.workspaceFiles.collectAsStateWithLifecycle()
+                val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+                val autoSetupReport by viewModel.autoSetupReport.collectAsStateWithLifecycle()
+                val isAutoSetupRunning by viewModel.isAutoSetupRunning.collectAsStateWithLifecycle()
+                val networkUsageSnapshot by viewModel.networkUsageSnapshot.collectAsStateWithLifecycle()
+                val isOfflineMode by viewModel.isOfflineMode.collectAsStateWithLifecycle()
+                val deviceResources by viewModel.deviceResources.collectAsStateWithLifecycle()
+                val computerUseState by viewModel.computerUseState.collectAsStateWithLifecycle()
+                val selfDevAudit by viewModel.selfDevAudit.collectAsStateWithLifecycle()
+                val recoveryCheckpoints by viewModel.recoveryCheckpoints.collectAsStateWithLifecycle()
+                val selfDevMessage by viewModel.selfDevMessage.collectAsStateWithLifecycle()
+                val ghSearchResults by viewModel.ghSearchResults.collectAsStateWithLifecycle()
+                val ghDeepAnalysis by viewModel.ghDeepAnalysis.collectAsStateWithLifecycle()
+                val ghWorkflows by viewModel.ghWorkflows.collectAsStateWithLifecycle()
+                val ghWorkflowRuns by viewModel.ghWorkflowRuns.collectAsStateWithLifecycle()
+                val ghRunArtifacts by viewModel.ghRunArtifacts.collectAsStateWithLifecycle()
+                val ytServiceProbes by viewModel.ytServiceProbes.collectAsStateWithLifecycle()
+                val ytAnalyticsRows by viewModel.ytAnalyticsRows.collectAsStateWithLifecycle()
+                val ytComments by viewModel.ytComments.collectAsStateWithLifecycle()
+                val ytPolicyAudit by viewModel.ytPolicyAudit.collectAsStateWithLifecycle()
+                val ytCalendarItems by viewModel.ytCalendarItems.collectAsStateWithLifecycle()
+                val sdStatus by viewModel.sdStatus.collectAsStateWithLifecycle()
+                val sdStats by viewModel.sdStats.collectAsStateWithLifecycle()
+                val sdConversations by viewModel.sdConversations.collectAsStateWithLifecycle()
+                val sdSearchResult by viewModel.sdSearchResult.collectAsStateWithLifecycle()
+                val sdBackups by viewModel.sdBackups.collectAsStateWithLifecycle()
+                val sdAlertBanner by viewModel.sdAlertBanner.collectAsStateWithLifecycle()
+                val selectedSdConvId by viewModel.selectedSdConvId.collectAsStateWithLifecycle()
+                val selectedSdConvMessages by viewModel.selectedSdConvMessages.collectAsStateWithLifecycle()
                 LaunchedEffect(uiState.showMayaHub) {
                     if (uiState.showMayaHub && workspaceHealth == null) {
                         viewModel.initializeMayaWorkspace()
@@ -273,7 +305,10 @@ class MainActivity : ComponentActivity() {
                     val requestedScopes = listOf(
                         Scope("https://www.googleapis.com/auth/youtube.readonly"),
                         Scope("https://www.googleapis.com/auth/youtube.upload"),
-                        Scope("https://www.googleapis.com/auth/yt-analytics.readonly")
+                        Scope("https://www.googleapis.com/auth/yt-analytics.readonly"),
+                        Scope("https://www.googleapis.com/auth/yt-analytics-monetary.readonly"),
+                        Scope("https://www.googleapis.com/auth/drive.file"),
+                        Scope("https://www.googleapis.com/auth/spreadsheets")
                     )
                     val request = AuthorizationRequest.builder()
                         .setRequestedScopes(requestedScopes)
@@ -319,6 +354,12 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.OpenDocumentTree()
                 ) { treeUri ->
                     if (treeUri != null) viewModel.onSafBackupFolderPicked(treeUri)
+                }
+
+                val pickSdMemoryFolderLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri ->
+                    if (treeUri != null) viewModel.onSdMemoryFolderPicked(treeUri)
                 }
 
                 val pickOfflineVrmLauncher = rememberLauncherForActivityResult(
@@ -586,7 +627,79 @@ class MainActivity : ComponentActivity() {
                             onInitWorkspace = viewModel::initializeMayaWorkspace,
                             onRefreshTodayReport = viewModel::refreshTodayReport,
                             onAskHistoryQuery = viewModel::askHistoryQuery,
-                            onClearTaskHistory = viewModel::clearTaskHistory
+                            onClearTaskHistory = viewModel::clearTaskHistory,
+                            terminalHistory = terminalHistory,
+                            terminalCwd = terminalCwd,
+                            localRuntimeSnapshot = localRuntimeSnapshot,
+                            workspaceFiles = workspaceFiles,
+                            backgroundTasks = backgroundTasks,
+                            autoSetupReport = autoSetupReport,
+                            isAutoSetupRunning = isAutoSetupRunning,
+                            onExecuteTerminalCommand = viewModel::executeLocalTerminalCommand,
+                            onProbeLocalRuntime = viewModel::probeLocalRuntime,
+                            onScaffoldLocalProject = viewModel::scaffoldLocalProject,
+                            onRefreshWorkspaceFiles = viewModel::refreshWorkspaceFiles,
+                            onRunAutoSetup = viewModel::runSequentialAutoSetup,
+                            onCancelBackgroundTasks = viewModel::cancelLocalBackgroundTasks,
+                            networkUsage = networkUsageSnapshot,
+                            onSetProviderModelOverride = viewModel::setProviderModelOverride,
+                            onSaveYouTubeClientSecret = viewModel::saveYouTubeClientSecret,
+                            ghSearchResults = ghSearchResults,
+                            ghDeepAnalysis = ghDeepAnalysis,
+                            ghWorkflows = ghWorkflows,
+                            ghWorkflowRuns = ghWorkflowRuns,
+                            ghRunArtifacts = ghRunArtifacts,
+                            onSearchGhRepos = viewModel::searchGitHubRepositories,
+                            onDeepAnalyzeGhRepo = viewModel::deepAnalyzeGitHubRepo,
+                            onLoadGhActionsInfo = viewModel::loadGitHubActionsInfo,
+                            onLoadGhRunArtifacts = viewModel::loadGitHubRunArtifacts,
+                            onRerunGhFailedJobs = viewModel::rerunGitHubFailedJobs,
+                            ytServiceProbes = ytServiceProbes,
+                            ytAnalyticsRows = ytAnalyticsRows,
+                            ytComments = ytComments,
+                            ytPolicyAudit = ytPolicyAudit,
+                            ytCalendarItems = ytCalendarItems,
+                            onProbeYtServices = viewModel::probeYouTubeGoogleServices,
+                            onFetchYtAnalytics28d = viewModel::fetchYouTubeAnalytics28d,
+                            onFetchYtComments = viewModel::fetchYouTubeComments,
+                            onExportYtSheet = viewModel::exportYouTubeSheetReport,
+                            onRunYtPolicyCheck = viewModel::runYouTubePolicyCheck,
+                            onAddYtCalendarItem = viewModel::addYouTubeCalendarItem,
+                            computerUseState = computerUseState,
+                            onCuObserve = viewModel::observeComputerUseScreen,
+                            onCuRunAction = viewModel::runComputerUseAction,
+                            onCuClearLog = viewModel::clearComputerUseLog,
+                            isOfflineMode = isOfflineMode,
+                            deviceResources = deviceResources,
+                            onToggleOfflineMode = viewModel::setOfflineMode,
+                            onRefreshDeviceResources = viewModel::refreshDeviceResources,
+                            onResetUsageCounters = viewModel::resetDataUsageCounters,
+                            selfDevAudit = selfDevAudit,
+                            recoveryCheckpoints = recoveryCheckpoints,
+                            selfDevMessage = selfDevMessage,
+                            onRefreshSelfDevAudit = viewModel::refreshSelfDevAudit,
+                            onCreateCheckpoint = viewModel::createSelfDevCheckpoint,
+                            onGenerateSandboxModule = viewModel::generateSelfDevModule,
+                            onRollbackCheckpoint = viewModel::rollbackSelfDevCheckpoint,
+                            sdStatus = sdStatus,
+                            sdStats = sdStats,
+                            sdConversations = sdConversations,
+                            sdSearchResult = sdSearchResult,
+                            sdBackups = sdBackups,
+                            sdAlertBanner = sdAlertBanner,
+                            selectedSdConvId = selectedSdConvId,
+                            selectedSdConvMessages = selectedSdConvMessages,
+                            onPickSdFolder = { pickSdMemoryFolderLauncher.launch(null) },
+                            onRefreshSdStatus = viewModel::refreshSdMemoryStatus,
+                            onSyncSdQueue = viewModel::syncSdMemoryQueue,
+                            onVerifySdIntegrity = viewModel::verifySdMemoryIntegrity,
+                            onCompressSdOld = viewModel::compressSdMemoryArchives,
+                            onBackupSdNow = viewModel::createSdMemoryBackup,
+                            onRestoreSdBackup = viewModel::restoreSdMemoryBackup,
+                            onExportSdJson = viewModel::exportSdMemoryJson,
+                            onSearchSdOffline = viewModel::searchSdMemory,
+                            onSelectSdConversation = viewModel::selectSdConversation,
+                            onDeleteSdConversation = viewModel::deleteSdConversation
                         )
                     }
 
@@ -676,6 +789,7 @@ class MainActivity : ComponentActivity() {
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {
+                        val rtSnap by viewModel.runtimeBootstrapSnapshot.collectAsStateWithLifecycle()
                         MayaOnboardingGateScreen(
                             permissionStatus = permissionStatus,
                             enrolledSamplesCount = uiState.enrolledVoiceSamplesCount,
@@ -692,7 +806,10 @@ class MainActivity : ComponentActivity() {
                             onStartAutoVadListening = viewModel::startAutoVadEnrollment,
                             onTestVoiceMatch = viewModel::testVoiceMatch,
                             onClearVoiceSamples = viewModel::clearVoiceEnrollment,
-                            onCompleteOnboarding = viewModel::completePermissionOnboarding
+                            onCompleteOnboarding = viewModel::completePermissionOnboarding,
+                            runtimeSnapshot = rtSnap,
+                            onInstallInternalRuntime = viewModel::installInternalRuntimeWithConsent,
+                            onRecoverInternalRuntime = viewModel::recoverInternalRuntime
                         )
                     }
 

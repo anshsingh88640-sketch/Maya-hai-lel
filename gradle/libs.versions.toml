@@ -56,6 +56,9 @@ workRuntimeKtx = "2.10.0"
 mlkitFaceDetection = "16.1.7"
 ffmpegKit16kb = "6.1.1"
 securityCrypto = "1.1.0-alpha06"
+jgit = "6.10.0.202406032230-r"
+rhino = "1.7.15"
+slf4jNop = "2.0.16"
 
 
 [libraries]
@@ -128,6 +131,9 @@ androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx"
 mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 ffmpeg-kit-android = { group = "com.moizhassan.ffmpeg", name = "ffmpeg-kit-16kb", version.ref = "ffmpegKit16kb" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
+eclipse-jgit = { group = "org.eclipse.jgit", name = "org.eclipse.jgit", version.ref = "jgit" }
+mozilla-rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
+slf4j-nop = { group = "org.slf4j", name = "slf4j-nop", version.ref = "slf4jNop" }
 
 
 [plugins]

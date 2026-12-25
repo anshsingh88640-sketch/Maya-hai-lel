@@ -48,9 +48,15 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Engineering
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Source
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -109,15 +115,49 @@ import com.example.repos.EvaluatedRepository
 import com.example.repos.SelfUpgradePlan
 import com.example.security.PermissionApprovalRequest
 
+import com.example.ai.AiProviderKind
+import com.example.ai.NetworkUsageSnapshot
+import com.example.data.DeviceResourceSnapshot
+import com.example.dev.AutoSetupReport
+import com.example.dev.LocalRuntimeSnapshot
+import com.example.dev.ManagedBackgroundTask
+import com.example.dev.RecoveryCheckpoint
+import com.example.dev.SelfDevAuditSnapshot
+import com.example.dev.TerminalEntry
+import com.example.dev.WorkspaceFileItem
+import com.example.engines.ComputerUseState
+import com.example.github.GitHubArtifactInfo
+import com.example.github.GitHubSearchRepoItem
+import com.example.github.GitHubWorkflowInfo
+import com.example.github.GitHubWorkflowRunInfo
+import com.example.github.RepoDeepAnalysisReport
+import com.example.youtube.department.GoogleServiceProbeResult
+import com.example.youtube.department.PolicyAuditResult
+import com.example.youtube.department.YouTubeAnalyticsReportRow
+import com.example.youtube.department.YouTubeCalendarItem
+import com.example.youtube.department.YouTubeCommentItem
+import com.example.memory.sdcard.ConversationRecord
+import com.example.memory.sdcard.MemorySearchResult
+import com.example.memory.sdcard.SdBackupMetadata
+import com.example.memory.sdcard.SdCardStatus
+import com.example.memory.sdcard.SdMemoryStats
+import com.example.memory.sdcard.StoredMessageRecord
+
 enum class MayaHubTab(val label: String, val icon: ImageVector) {
     BRAIN("Brain", Icons.Rounded.Hub),
+    DEV_TERM("Dev", Icons.Rounded.Terminal),
     APIS("APIs", Icons.Rounded.Api),
     REPOS("Repos", Icons.Rounded.Source),
+    YOUTUBE_DEPT("YT Dept", Icons.Rounded.SmartDisplay),
+    COMPUTER_USE("Screen", Icons.Rounded.TouchApp),
+    OFFLINE_DATA("Data", Icons.Rounded.WifiOff),
+    SELF_DEV("SelfDev", Icons.Rounded.Engineering),
     PERMS("Perms", Icons.Rounded.Security),
     REPORTS("Reports", Icons.Rounded.Assessment),
     BUSINESS("Business", Icons.Rounded.BusinessCenter),
     CREATOR("Creator", Icons.Rounded.VideoLibrary),
     SKILLS("Skills", Icons.Rounded.AutoAwesome),
+    SD_MEMORY("SD Mem", Icons.Rounded.SdStorage),
     MEMORY("Memory", Icons.Rounded.Memory),
     NOTIFS("Notifs", Icons.Rounded.NotificationsActive),
     SCHEDULER("Schedule", Icons.Rounded.Schedule),
@@ -234,7 +274,81 @@ fun MayaHubScreen(
     onInitWorkspace: () -> Unit = {},
     onRefreshTodayReport: () -> Unit = {},
     onAskHistoryQuery: (String) -> Unit = {},
-    onClearTaskHistory: () -> Unit = {}
+    onClearTaskHistory: () -> Unit = {},
+    // Complete Ecosystem Rebuild parameters (safe defaults)
+    terminalHistory: List<TerminalEntry> = emptyList(),
+    terminalCwd: String = ".",
+    localRuntimeSnapshot: LocalRuntimeSnapshot? = null,
+    workspaceFiles: List<WorkspaceFileItem> = emptyList(),
+    backgroundTasks: List<ManagedBackgroundTask> = emptyList(),
+    autoSetupReport: AutoSetupReport? = null,
+    isAutoSetupRunning: Boolean = false,
+    onExecuteTerminalCommand: (String) -> Unit = {},
+    onProbeLocalRuntime: () -> Unit = {},
+    onScaffoldLocalProject: (String, String) -> Unit = { _, _ -> },
+    onRefreshWorkspaceFiles: () -> Unit = {},
+    onRunAutoSetup: () -> Unit = {},
+    onCancelBackgroundTasks: () -> Unit = {},
+    networkUsage: NetworkUsageSnapshot? = null,
+    onSetProviderModelOverride: (AiProviderKind, String) -> Unit = { _, _ -> },
+    onSaveYouTubeClientSecret: (String) -> Unit = {},
+    ghSearchResults: List<GitHubSearchRepoItem> = emptyList(),
+    ghDeepAnalysis: RepoDeepAnalysisReport? = null,
+    ghWorkflows: List<GitHubWorkflowInfo> = emptyList(),
+    ghWorkflowRuns: List<GitHubWorkflowRunInfo> = emptyList(),
+    ghRunArtifacts: List<GitHubArtifactInfo> = emptyList(),
+    onSearchGhRepos: (String) -> Unit = {},
+    onDeepAnalyzeGhRepo: (String) -> Unit = {},
+    onLoadGhActionsInfo: (String) -> Unit = {},
+    onLoadGhRunArtifacts: (String, Long) -> Unit = { _, _ -> },
+    onRerunGhFailedJobs: (String, Long) -> Unit = { _, _ -> },
+    ytServiceProbes: List<GoogleServiceProbeResult> = emptyList(),
+    ytAnalyticsRows: List<YouTubeAnalyticsReportRow> = emptyList(),
+    ytComments: List<YouTubeCommentItem> = emptyList(),
+    ytPolicyAudit: PolicyAuditResult? = null,
+    ytCalendarItems: List<YouTubeCalendarItem> = emptyList(),
+    onProbeYtServices: () -> Unit = {},
+    onFetchYtAnalytics28d: () -> Unit = {},
+    onFetchYtComments: (String) -> Unit = {},
+    onExportYtSheet: (String) -> Unit = {},
+    onRunYtPolicyCheck: (String, String, String) -> Unit = { _, _, _ -> },
+    onAddYtCalendarItem: (String, String) -> Unit = { _, _ -> },
+    computerUseState: ComputerUseState = ComputerUseState(),
+    onCuObserve: () -> Unit = {},
+    onCuRunAction: (String, String, String) -> Unit = { _, _, _ -> },
+    onCuClearLog: () -> Unit = {},
+    isOfflineMode: Boolean = false,
+    deviceResources: DeviceResourceSnapshot? = null,
+    onToggleOfflineMode: (Boolean) -> Unit = {},
+    onRefreshDeviceResources: () -> Unit = {},
+    onResetUsageCounters: () -> Unit = {},
+    selfDevAudit: SelfDevAuditSnapshot? = null,
+    recoveryCheckpoints: List<RecoveryCheckpoint> = emptyList(),
+    selfDevMessage: String = "",
+    onRefreshSelfDevAudit: () -> Unit = {},
+    onCreateCheckpoint: (String) -> Unit = {},
+    onGenerateSandboxModule: (String, String) -> Unit = { _, _ -> },
+    onRollbackCheckpoint: (String) -> Unit = {},
+    // SD Card Permanent Conversation Memory parameters (safe defaults)
+    sdStatus: SdCardStatus = SdCardStatus(),
+    sdStats: SdMemoryStats = SdMemoryStats(),
+    sdConversations: List<ConversationRecord> = emptyList(),
+    sdSearchResult: MemorySearchResult? = null,
+    sdBackups: List<SdBackupMetadata> = emptyList(),
+    sdAlertBanner: String? = null,
+    selectedSdConvId: String? = null,
+    selectedSdConvMessages: List<StoredMessageRecord> = emptyList(),
+    onPickSdFolder: () -> Unit = {},
+    onRefreshSdStatus: () -> Unit = {},
+    onSyncSdQueue: () -> Unit = {},
+    onVerifySdIntegrity: () -> Unit = {},
+    onCompressSdOld: () -> Unit = {},
+    onBackupSdNow: () -> Unit = {},
+    onRestoreSdBackup: () -> Unit = {},
+    onExportSdJson: () -> Unit = {},
+    onSearchSdOffline: (String, String?, String?, String?) -> Unit = { _, _, _, _ -> },
+    onSelectSdConversation: (String) -> Unit = {},
+    onDeleteSdConversation: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
     val colors = MaterialTheme.colorScheme
@@ -353,6 +467,21 @@ fun MayaHubScreen(
                     onSubmitGoal = onRunMasterBrainGoal,
                     onCancelAll = onStopAllTasks
                 )
+                MayaHubTab.DEV_TERM -> DevTerminalTabContent(
+                    history = terminalHistory,
+                    cwdRelative = terminalCwd,
+                    runtimeSnapshot = localRuntimeSnapshot,
+                    workspaceFiles = workspaceFiles,
+                    backgroundTasks = backgroundTasks,
+                    setupReport = autoSetupReport,
+                    isSetupRunning = isAutoSetupRunning,
+                    onExecuteCommand = onExecuteTerminalCommand,
+                    onProbeRuntime = onProbeLocalRuntime,
+                    onScaffoldProject = onScaffoldLocalProject,
+                    onRefreshFiles = onRefreshWorkspaceFiles,
+                    onRunAutoSetup = onRunAutoSetup,
+                    onCancelTasks = onCancelBackgroundTasks
+                )
                 MayaHubTab.APIS -> ApiManagerTabContent(
                     integrations = managedIntegrations,
                     youtubeWizard = youtubeWizardState,
@@ -363,7 +492,10 @@ fun MayaHubScreen(
                     onRemoveOptional = onRemoveOptionalIntegration,
                     onRestoreRemoved = onRestoreOptionalIntegrations,
                     onOpenOfficialGoogleUrl = onOpenOfficialGoogleUrl,
-                    onSaveYouTubeCredentials = onSaveYouTubeCredentials
+                    onSaveYouTubeCredentials = onSaveYouTubeCredentials,
+                    networkUsage = networkUsage,
+                    onSetProviderModelOverride = onSetProviderModelOverride,
+                    onSaveYouTubeClientSecret = onSaveYouTubeClientSecret
                 )
                 MayaHubTab.REPOS -> RepoHubTabContent(
                     repositories = evaluatedRepos,
@@ -373,7 +505,55 @@ fun MayaHubScreen(
                     onRequestIntegration = onRequestRepoIntegration,
                     onToggleDisable = onToggleRepoDisabled,
                     onRemoveRepo = onRemoveRepo,
-                    onCreateSelfUpgradePlan = onCreateSelfUpgradePlan
+                    onCreateSelfUpgradePlan = onCreateSelfUpgradePlan,
+                    searchResults = ghSearchResults,
+                    deepAnalysis = ghDeepAnalysis,
+                    workflows = ghWorkflows,
+                    workflowRuns = ghWorkflowRuns,
+                    runArtifacts = ghRunArtifacts,
+                    onSearchRepos = onSearchGhRepos,
+                    onDeepAnalyzeRepo = onDeepAnalyzeGhRepo,
+                    onLoadActionsInfo = onLoadGhActionsInfo,
+                    onLoadRunArtifacts = onLoadGhRunArtifacts,
+                    onRerunFailedJobs = onRerunGhFailedJobs
+                )
+                MayaHubTab.YOUTUBE_DEPT -> YouTubeDepartmentTabContent(
+                    serviceProbes = ytServiceProbes,
+                    analyticsRows = ytAnalyticsRows,
+                    comments = ytComments,
+                    policyAudit = ytPolicyAudit,
+                    calendarItems = ytCalendarItems,
+                    isBusy = isBusy,
+                    onProbeGoogleServices = onProbeYtServices,
+                    onFetchAnalytics28d = onFetchYtAnalytics28d,
+                    onFetchComments = onFetchYtComments,
+                    onExportSheetReport = onExportYtSheet,
+                    onRunPolicyCheck = onRunYtPolicyCheck,
+                    onAddCalendarItem = onAddYtCalendarItem,
+                    onOpenOAuthSetup = { selectedTab = MayaHubTab.APIS }
+                )
+                MayaHubTab.COMPUTER_USE -> ComputerUseTabContent(
+                    state = computerUseState,
+                    onObserve = onCuObserve,
+                    onRunAction = onCuRunAction,
+                    onClearLog = onCuClearLog
+                )
+                MayaHubTab.OFFLINE_DATA -> OfflineDataTabContent(
+                    isOfflineMode = isOfflineMode,
+                    networkUsage = networkUsage,
+                    deviceResources = deviceResources,
+                    onToggleOfflineMode = onToggleOfflineMode,
+                    onRefreshResources = onRefreshDeviceResources,
+                    onResetUsageCounters = onResetUsageCounters
+                )
+                MayaHubTab.SELF_DEV -> SelfDevTabContent(
+                    audit = selfDevAudit,
+                    checkpoints = recoveryCheckpoints,
+                    lastMessage = selfDevMessage,
+                    onRefreshAudit = onRefreshSelfDevAudit,
+                    onCreateCheckpoint = onCreateCheckpoint,
+                    onGenerateModule = onGenerateSandboxModule,
+                    onRollbackCheckpoint = onRollbackCheckpoint
                 )
                 MayaHubTab.REPORTS -> TaskReportsTabContent(
                     workspaceHealth = workspaceHealth,
@@ -417,6 +597,27 @@ fun MayaHubScreen(
                     onDeleteSkill = onDeleteSkill,
                     onExportBackup = onExportSkillsBackup,
                     onToggleSkill = onToggleSkill
+                )
+                MayaHubTab.SD_MEMORY -> SdMemoryTabContent(
+                    status = sdStatus,
+                    stats = sdStats,
+                    conversations = sdConversations,
+                    searchResult = sdSearchResult,
+                    backups = sdBackups,
+                    alertBanner = sdAlertBanner,
+                    selectedConvId = selectedSdConvId,
+                    selectedConvMessages = selectedSdConvMessages,
+                    onPickSdFolder = onPickSdFolder,
+                    onRefreshStatus = onRefreshSdStatus,
+                    onSyncQueue = onSyncSdQueue,
+                    onVerifyIntegrity = onVerifySdIntegrity,
+                    onCompressOld = onCompressSdOld,
+                    onBackupNow = onBackupSdNow,
+                    onRestoreBackup = onRestoreSdBackup,
+                    onExportJson = onExportSdJson,
+                    onSearchOffline = onSearchSdOffline,
+                    onSelectConversation = onSelectSdConversation,
+                    onDeleteConversation = onDeleteSdConversation
                 )
                 MayaHubTab.MEMORY -> MemoryTabContent(
                     settings = settings,

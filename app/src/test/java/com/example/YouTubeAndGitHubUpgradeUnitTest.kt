@@ -42,7 +42,8 @@ class YouTubeAndGitHubUpgradeUnitTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        prefsRepo = SecurePreferencesRepository(context)
+        val encOverride = context.getSharedPreferences("test_enc_yt_gh_${System.nanoTime()}", Context.MODE_PRIVATE)
+        prefsRepo = SecurePreferencesRepository(context, encryptedPrefsOverride = encOverride)
         memoryRepo = MayaMemoryRepository(context)
         workspace = MayaWorkspaceManager(context)
         capturedDispatchBody = ""

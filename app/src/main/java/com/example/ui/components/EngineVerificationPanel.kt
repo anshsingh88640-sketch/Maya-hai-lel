@@ -52,7 +52,7 @@ import com.example.ui.theme.TextSecondary
  * and the Settings Screen:
  * 1. Test Key & Aoede Voice -> Auto-resolves Gemini Flash model (200 OK) & plays live Google Aoede Hindi greeting
  * 2. Test Native Hinglish Mic -> Verifies Android built-in SpeechRecognizer (hi-IN + en-IN, zero downloads)
- * 3. Test FFmpeg Studio -> Runs native FFmpeg 16KB binary check + verifies SFX & PNG Meme Pack
+ * 3. Check Video Engine -> Checks if local FFmpeg binary exists or cloud workflow is required
  */
 @Composable
 fun EngineVerificationPanel(
@@ -123,7 +123,7 @@ fun EngineVerificationPanel(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Run real on-device checks on Google Aoede Voice, Instant Native Hinglish Mic, and Native FFmpeg Studio.",
+            text = "Run real checks on Google Aoede Voice, Silent Live Hinglish Mic, and Video Engine availability (local vs cloud).",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
         )
@@ -154,7 +154,7 @@ fun EngineVerificationPanel(
 
         EngineVerifyRow(
             icon = Icons.Rounded.MovieCreation,
-            buttonTitle = "Check Lite Build Status",
+            buttonTitle = "Check Video Engine (Local/Cloud)",
             item = verification.ffmpegStudio,
             accentColor = StatusGreen,
             testTagKey = "verify_ffmpeg_studio_button",

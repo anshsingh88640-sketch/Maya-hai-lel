@@ -26,6 +26,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.example.ai.AiProviderKind
+import com.example.ai.ApiHealthTracker
+import com.example.ai.NetworkUsageSnapshot
 import com.example.integrations.ApiIntegrationManager
 import com.example.integrations.IntegrationHealthStatus
 import com.example.integrations.ManagedIntegration
@@ -33,6 +38,7 @@ import com.example.integrations.YouTubeSetupWizardState
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusGreen
+import java.util.Locale
 
 @Composable
 fun ApiManagerTabContent(
@@ -45,12 +51,16 @@ fun ApiManagerTabContent(
     onRemoveOptional: (String) -> Unit,
     onRestoreRemoved: () -> Unit,
     onOpenOfficialGoogleUrl: (String) -> Unit,
-    onSaveYouTubeCredentials: (String, String, String) -> Unit
+    onSaveYouTubeCredentials: (String, String, String) -> Unit,
+    networkUsage: NetworkUsageSnapshot? = null,
+    onSetProviderModelOverride: (AiProviderKind, String) -> Unit = { _, _ -> },
+    onSaveYouTubeClientSecret: (String) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     var showDiscovery by remember { mutableStateOf(false) }
     var showYouTubeWizard by remember { mutableStateOf(false) }
     var ytClientId by remember { mutableStateOf("") }
+    var ytClientSecret by remember { mutableStateOf("") }
     var ytAccessToken by remember { mutableStateOf("") }
     var ytApiKey by remember { mutableStateOf("") }
 
@@ -87,6 +97,46 @@ fun ApiManagerTabContent(
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) {
             Text("Restore Removed Optional Integrations")
+        }
+    }
+
+    // Part 4: Live Provider Usage, 429 Detection & Manual Model Selection
+    if (networkUsage != null) {
+        HubSectionCard {
+            Text("AI Router Health & Model Selection", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+            Text(
+                "Today: ${networkUsage.todayRequests} reqs • Month: ${networkUsage.monthRequests} reqs (${String.format(Locale.US, "%.1f KB", networkUsage.monthBytes / 1024.0)})",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.primary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            AiProviderKind.entries.forEach { kind ->
+                val stat = networkUsage.providers.find { it.providerKey == kind.name }
+                val models = ApiHealthTracker.RECOMMENDED_MODELS[kind.name].orEmpty()
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text(
+                        "${kind.displayName}: ${stat?.totalRequests ?: 0} req • ${stat?.rateLimitHits ?: 0} 429s • ${stat?.avgLatencyMs ?: 0}ms avg",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if ((stat?.rateLimitHits ?: 0) > 0) StatusAmber else colors.onSurface
+                    )
+                    if (models.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            models.forEach { modelId ->
+                                OutlinedButton(
+                                    onClick = { onSetProviderModelOverride(kind, modelId) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(modelId.substringAfterLast("/").take(22), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -134,6 +184,15 @@ fun ApiManagerTabContent(
             )
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
+                value = ytClientSecret,
+                onValueChange = { ytClientSecret = it },
+                label = { Text("OAuth Client Secret (optional, encrypted)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
                 value = ytAccessToken,
                 onValueChange = { ytAccessToken = it },
                 label = { Text("OAuth Access Token (optional, encrypted)") },
@@ -155,7 +214,8 @@ fun ApiManagerTabContent(
                 Button(
                     onClick = {
                         onSaveYouTubeCredentials(ytClientId, ytAccessToken, ytApiKey)
-                        ytClientId = ""; ytAccessToken = ""; ytApiKey = ""
+                        if (ytClientSecret.isNotBlank()) onSaveYouTubeClientSecret(ytClientSecret)
+                        ytClientId = ""; ytClientSecret = ""; ytAccessToken = ""; ytApiKey = ""
                     },
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) { Text("Save Encrypted") }

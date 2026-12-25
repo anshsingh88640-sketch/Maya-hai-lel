@@ -75,36 +75,95 @@ data class MayaSettingsData(
  * Persists GEMINI_API_KEY, live-discovered resolved Gemini model names, and Locked Persona atomically.
  * Zero hardcoded deprecated model fallbacks — auto-migrates stale/deprecated model IDs cleanly.
  */
-class SecurePreferencesRepository(context: Context) {
+class SecurePreferencesRepository(
+    context: Context,
+    private val encryptedPrefsOverride: SharedPreferences? = null
+) {
 
-    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
+    private val appContext: Context = context.applicationContext
+
+    private val prefs: SharedPreferences = appContext.getSharedPreferences(
         PREFS_FILE_NAME,
         Context.MODE_PRIVATE
     )
 
-    private val encryptedPrefs: SharedPreferences by lazy {
+    @Volatile
+    private var vaultInitError: String? = null
+
+    private val encryptedPrefsOrNull: SharedPreferences? by lazy {
+        if (encryptedPrefsOverride != null) {
+            vaultInitError = null
+            return@lazy encryptedPrefsOverride
+        }
+        // Scrub any legacy plaintext fallback file created by older versions
         runCatching {
-            val masterKey = MasterKey.Builder(context.applicationContext)
+            appContext.deleteSharedPreferences(LEGACY_ENCRYPTED_FALLBACK_NAME)
+        }
+        runCatching {
+            val masterKey = MasterKey.Builder(appContext)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
             EncryptedSharedPreferences.create(
-                context.applicationContext,
+                appContext,
                 ENCRYPTED_PREFS_FILE_NAME,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        }.getOrElse { err ->
-            Log.w("SecurePrefsRepo", "EncryptedSharedPreferences fallback: ${err.message}")
-            context.applicationContext.getSharedPreferences(ENCRYPTED_PREFS_FALLBACK_NAME, Context.MODE_PRIVATE)
+        }.onSuccess {
+            vaultInitError = null
+        }.onFailure { err ->
+            vaultInitError = "Secure Keystore unavailable (${err.javaClass.simpleName}): refusing plaintext secret storage."
+            Log.e("SecurePrefsRepo", vaultInitError.orEmpty())
+        }.getOrNull()
+    }
+
+    private val encryptedPrefs: SharedPreferences
+        get() = encryptedPrefsOrNull
+            ?: throw SecurityException(vaultInitError ?: "Android Keystore encrypted vault unavailable.")
+
+    fun isEncryptedVaultAvailable(): Boolean = encryptedPrefsOrNull != null
+
+    fun getEncryptedVaultError(): String? = vaultInitError
+
+    private fun readEncryptedString(key: String): String {
+        val vault = encryptedPrefsOrNull ?: return ""
+        return runCatching { vault.getString(key, "").orEmpty() }.getOrDefault("")
+    }
+
+    private fun writeEncryptedString(key: String, value: String): Boolean {
+        val vault = encryptedPrefsOrNull ?: return false
+        return runCatching {
+            val editor = vault.edit()
+            if (value.isBlank()) editor.remove(key) else editor.putString(key, value)
+            editor.commit()
+        }.getOrDefault(false)
+    }
+
+    private fun migrateLegacyPlaintextGeminiKey(): String {
+        val vault = encryptedPrefsOrNull
+        val existingEncrypted = cleanKey(readEncryptedString(KEY_GEMINI_API_KEY_ENCRYPTED))
+        val legacyPlain = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        if (legacyPlain.isNotEmpty() && vault != null) {
+            val target = existingEncrypted.ifBlank { legacyPlain }
+            val saved = writeEncryptedString(KEY_GEMINI_API_KEY_ENCRYPTED, target)
+            if (saved) {
+                prefs.edit().remove(KEY_GEMINI_API_KEY).commit()
+                return target
+            }
+        } else if (legacyPlain.isNotEmpty() && vault == null) {
+            // Never silently keep exposing secrets without Keystore; caller should check isEncryptedVaultAvailable()
+            return ""
         }
+        return existingEncrypted
     }
 
     companion object {
         private const val PREFS_FILE_NAME = "maya_ai_direct_prefs"
         private const val ENCRYPTED_PREFS_FILE_NAME = "maya_ai_encrypted_vault_prefs"
-        private const val ENCRYPTED_PREFS_FALLBACK_NAME = "maya_ai_encrypted_vault_fallback"
+        private const val LEGACY_ENCRYPTED_FALLBACK_NAME = "maya_ai_encrypted_vault_fallback"
         const val KEY_GEMINI_API_KEY = "GEMINI_API_KEY"
+        private const val KEY_GEMINI_API_KEY_ENCRYPTED = "GEMINI_API_KEY_ENCRYPTED"
         const val KEY_LIVE_MODEL_ID = "LIVE_MODEL_ID"
         private const val KEY_RESOLVED_KEY_FP = "RESOLVED_KEY_FINGERPRINT"
         private const val KEY_RESOLVED_CHAT_MODEL = "RESOLVED_CHAT_MODEL_NAME"
@@ -205,7 +264,7 @@ class SecurePreferencesRepository(context: Context) {
     }
 
     fun readSync(): MayaSettingsData {
-        val rawKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty()
+        val rawKey = migrateLegacyPlaintextGeminiKey()
         val rawModel = prefs.getString(KEY_LIVE_MODEL_ID, null)
         return MayaSettingsData(
             geminiApiKey = cleanKey(rawKey),
@@ -256,10 +315,11 @@ class SecurePreferencesRepository(context: Context) {
 
     fun saveGeminiConfigSync(rawKey: String, rawModelId: String): String {
         val cleanedKey = cleanKey(rawKey)
-        val previousKey = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        val previousKey = migrateLegacyPlaintextGeminiKey()
         val cleanedModel = normalizeModelId(rawModelId)
+        val stored = writeEncryptedString(KEY_GEMINI_API_KEY_ENCRYPTED, cleanedKey)
         val editor = prefs.edit()
-            .putString(KEY_GEMINI_API_KEY, cleanedKey)
+            .remove(KEY_GEMINI_API_KEY)
             .putString(KEY_LIVE_MODEL_ID, cleanedModel)
         // If API key changed, clear cached live model resolution so fresh discovery runs for the new key
         if (cleanedKey != previousKey) {
@@ -270,13 +330,14 @@ class SecurePreferencesRepository(context: Context) {
         }
         editor.commit()
         refreshSharedState()
-        return cleanedKey
+        return if (stored) cleanedKey else ""
     }
 
     fun saveGeminiApiKey(rawKey: String): String {
         val cleanedKey = cleanKey(rawKey)
-        val previousKey = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
-        val editor = prefs.edit().putString(KEY_GEMINI_API_KEY, cleanedKey)
+        val previousKey = migrateLegacyPlaintextGeminiKey()
+        val stored = writeEncryptedString(KEY_GEMINI_API_KEY_ENCRYPTED, cleanedKey)
+        val editor = prefs.edit().remove(KEY_GEMINI_API_KEY)
         if (cleanedKey != previousKey) {
             editor.remove(KEY_RESOLVED_KEY_FP)
                 .remove(KEY_RESOLVED_CHAT_MODEL)
@@ -285,7 +346,7 @@ class SecurePreferencesRepository(context: Context) {
         }
         editor.commit()
         refreshSharedState()
-        return cleanedKey
+        return if (stored) cleanedKey else ""
     }
 
     fun setGeminiModelId(modelId: String) {
@@ -338,12 +399,14 @@ class SecurePreferencesRepository(context: Context) {
         // One-time migration from legacy plain prefs into EncryptedSharedPreferences
         val legacy = cleanKey(prefs.getString(KEY_GITHUB_PAT, "").orEmpty())
         if (legacy.isNotBlank()) {
-            runCatching {
-                encryptedPrefs.edit().putString(KEY_GITHUB_PAT_ENCRYPTED, legacy).commit()
+            val saved = writeEncryptedString(KEY_GITHUB_PAT_ENCRYPTED, legacy)
+            if (saved) {
+                prefs.edit().remove(KEY_GITHUB_PAT).commit()
+                return legacy
             }
-            prefs.edit().remove(KEY_GITHUB_PAT).commit()
+            return ""
         }
-        return legacy
+        return ""
     }
 
     fun saveGitHubPat(rawToken: String) {
@@ -636,7 +699,7 @@ class SecurePreferencesRepository(context: Context) {
         prefix = KEY_GEMINI_SLOT_PREFIX,
         count = MayaSettingsData.GEMINI_SLOT_COUNT,
         fallbackCsvKey = KEY_GEMINI_KEYS_ENC_CSV,
-        legacyFirst = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        legacyFirst = migrateLegacyPlaintextGeminiKey()
     )
 
     private fun readGroqSlotsRaw(): List<String> = readSlotList(
@@ -674,50 +737,58 @@ class SecurePreferencesRepository(context: Context) {
         }
         val normHf = cleanKey(huggingFaceKey)
 
-        val previousPrimaryGemini = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        val previousPrimaryGemini = migrateLegacyPlaintextGeminiKey()
         val newPrimaryGemini = normGemini.firstOrNull { it.isNotBlank() }.orEmpty()
         val newPrimaryOpenRouter = normOpenRouter.firstOrNull { it.isNotBlank() }.orEmpty()
 
-        runCatching {
-            val encEditor = encryptedPrefs.edit()
-            normGemini.forEachIndexed { idx, value ->
-                val k = "$KEY_GEMINI_SLOT_PREFIX${idx + 1}"
-                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
-            }
-            normGroq.forEachIndexed { idx, value ->
-                val k = "$KEY_GROQ_SLOT_PREFIX${idx + 1}"
-                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
-            }
-            normOpenRouter.forEachIndexed { idx, value ->
-                val k = "$KEY_OPENROUTER_SLOT_PREFIX${idx + 1}"
-                if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
-            }
-
-            val gemCsv = normGemini.filter { it.isNotBlank() }.joinToString(",")
-            val groqCsv = normGroq.filter { it.isNotBlank() }.joinToString(",")
-            val orCsv = normOpenRouter.filter { it.isNotBlank() }.joinToString(",")
-            if (gemCsv.isBlank()) encEditor.remove(KEY_GEMINI_KEYS_ENC_CSV) else encEditor.putString(KEY_GEMINI_KEYS_ENC_CSV, gemCsv)
-            if (groqCsv.isBlank()) encEditor.remove(KEY_GROQ_KEYS_ENC_CSV) else encEditor.putString(KEY_GROQ_KEYS_ENC_CSV, groqCsv)
-            if (orCsv.isBlank()) encEditor.remove(KEY_OPENROUTER_KEYS_ENC_CSV) else encEditor.putString(KEY_OPENROUTER_KEYS_ENC_CSV, orCsv)
-            if (normHf.isBlank()) encEditor.remove(KEY_HF_KEY_ENC) else encEditor.putString(KEY_HF_KEY_ENC, normHf)
-            if (newPrimaryOpenRouter.isBlank()) {
-                encEditor.remove(KEY_OPENROUTER_API_KEY_ENCRYPTED)
-            } else {
-                encEditor.putString(KEY_OPENROUTER_API_KEY_ENCRYPTED, newPrimaryOpenRouter)
-            }
-
-            if (optionalInternalToken != null) {
-                val cleanedTok = cleanKey(optionalInternalToken)
-                if (cleanedTok.isBlank()) {
-                    encEditor.remove(KEY_GITHUB_PAT_ENCRYPTED)
+        val vault = encryptedPrefsOrNull
+        if (vault != null) {
+            runCatching {
+                val encEditor = vault.edit()
+                if (newPrimaryGemini.isBlank()) {
+                    encEditor.remove(KEY_GEMINI_API_KEY_ENCRYPTED)
                 } else {
-                    encEditor.putString(KEY_GITHUB_PAT_ENCRYPTED, cleanedTok)
+                    encEditor.putString(KEY_GEMINI_API_KEY_ENCRYPTED, newPrimaryGemini)
                 }
+                normGemini.forEachIndexed { idx, value ->
+                    val k = "$KEY_GEMINI_SLOT_PREFIX${idx + 1}"
+                    if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+                }
+                normGroq.forEachIndexed { idx, value ->
+                    val k = "$KEY_GROQ_SLOT_PREFIX${idx + 1}"
+                    if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+                }
+                normOpenRouter.forEachIndexed { idx, value ->
+                    val k = "$KEY_OPENROUTER_SLOT_PREFIX${idx + 1}"
+                    if (value.isBlank()) encEditor.remove(k) else encEditor.putString(k, value)
+                }
+
+                val gemCsv = normGemini.filter { it.isNotBlank() }.joinToString(",")
+                val groqCsv = normGroq.filter { it.isNotBlank() }.joinToString(",")
+                val orCsv = normOpenRouter.filter { it.isNotBlank() }.joinToString(",")
+                if (gemCsv.isBlank()) encEditor.remove(KEY_GEMINI_KEYS_ENC_CSV) else encEditor.putString(KEY_GEMINI_KEYS_ENC_CSV, gemCsv)
+                if (groqCsv.isBlank()) encEditor.remove(KEY_GROQ_KEYS_ENC_CSV) else encEditor.putString(KEY_GROQ_KEYS_ENC_CSV, groqCsv)
+                if (orCsv.isBlank()) encEditor.remove(KEY_OPENROUTER_KEYS_ENC_CSV) else encEditor.putString(KEY_OPENROUTER_KEYS_ENC_CSV, orCsv)
+                if (normHf.isBlank()) encEditor.remove(KEY_HF_KEY_ENC) else encEditor.putString(KEY_HF_KEY_ENC, normHf)
+                if (newPrimaryOpenRouter.isBlank()) {
+                    encEditor.remove(KEY_OPENROUTER_API_KEY_ENCRYPTED)
+                } else {
+                    encEditor.putString(KEY_OPENROUTER_API_KEY_ENCRYPTED, newPrimaryOpenRouter)
+                }
+
+                if (optionalInternalToken != null) {
+                    val cleanedTok = cleanKey(optionalInternalToken)
+                    if (cleanedTok.isBlank()) {
+                        encEditor.remove(KEY_GITHUB_PAT_ENCRYPTED)
+                    } else {
+                        encEditor.putString(KEY_GITHUB_PAT_ENCRYPTED, cleanedTok)
+                    }
+                }
+                encEditor.commit()
             }
-            encEditor.commit()
         }
 
-        val plainEditor = prefs.edit().putString(KEY_GEMINI_API_KEY, newPrimaryGemini)
+        val plainEditor = prefs.edit().remove(KEY_GEMINI_API_KEY)
         if (optionalInternalToken != null) {
             plainEditor.remove(KEY_GITHUB_PAT)
         }
@@ -739,7 +810,7 @@ class SecurePreferencesRepository(context: Context) {
             "GEMINI_API_KEY_4", "GEMINI_API_KEY_5", "GEMINI_API_KEY"
         ),
         encryptedCsvKey = KEY_GEMINI_KEYS_ENC_CSV,
-        legacySingle = cleanKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        legacySingle = migrateLegacyPlaintextGeminiKey()
     ).take(MayaSettingsData.GEMINI_SLOT_COUNT)
 
     fun getGroqKeyPool(): List<String> = buildKeyPool(
