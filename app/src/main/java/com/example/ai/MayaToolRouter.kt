@@ -554,14 +554,18 @@ class MayaToolRouter(
             "youtube_automation_workflow" -> {
                 val topic = args.optString("topic").trim().ifBlank { "Trending AI Tech Short" }
                 val format = args.optString("format", "shorts").trim()
+                val language = args.optString("language", "hi").trim()
                 val mode = args.optString("mode", "generate").trim()
                 val privacyStatus = args.optString("privacyStatus", "private").trim()
+                val confirmPublic = args.optString("confirmPublic", "NO").trim()
                 val workflowFile = args.optString("workflowFile", "youtube-automation.yml").trim()
                 val res = gitHubSkillManager.triggerYouTubeAutomation(
                     topic = topic,
                     format = format,
+                    language = language,
                     mode = mode,
                     privacyStatus = privacyStatus,
+                    confirmPublic = confirmPublic,
                     workflowFile = workflowFile
                 )
                 if (res.success) {

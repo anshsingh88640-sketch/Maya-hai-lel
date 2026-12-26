@@ -51,10 +51,12 @@ fun RepoHubTabContent(
     onDeepAnalyzeRepo: (String) -> Unit = {},
     onLoadActionsInfo: (String) -> Unit = {},
     onLoadRunArtifacts: (String, Long) -> Unit = { _, _ -> },
-    onRerunFailedJobs: (String, Long) -> Unit = { _, _ -> }
+    onRerunFailedJobs: (String, Long) -> Unit = { _, _ -> },
+    onAbsorbRepo: (String) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     var repoUrl by remember { mutableStateOf("") }
+    var absorbUrl by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var actionsRepo by remember { mutableStateOf("") }
     var upgradeFeature by remember { mutableStateOf("") }
@@ -100,6 +102,27 @@ fun RepoHubTabContent(
             if (deepAnalysis.securityFindings.isNotEmpty()) {
                 Text("Security: ${deepAnalysis.securityFindings.joinToString(" | ")}", style = MaterialTheme.typography.labelSmall, color = StatusAmber)
             }
+        }
+    }
+
+    HubSectionCard {
+        Text("Absorb Full GitHub Repo (Code + Features)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+        Text("Paste a repo link. Maya clones the full repo into workspace, scans every text file, detects features, checks unsafe scripts, and saves it as a skill.", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(
+            value = absorbUrl,
+            onValueChange = { absorbUrl = it },
+            label = { Text("Repo link to absorb") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("repo_absorb_input")
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = { onAbsorbRepo(absorbUrl); absorbUrl = "" },
+            enabled = absorbUrl.contains("/") && !isBusy,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("repo_absorb_button")
+        ) {
+            Text(if (isBusy) "Absorbing…" else "Absorb Full Code & Features")
         }
     }
 

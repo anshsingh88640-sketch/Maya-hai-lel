@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -191,6 +192,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val youTubeApiClient = com.example.youtube.YouTubeApiClient(prefsRepo)
     val youTubeGoogleServices = YouTubeGoogleServicesClient(prefsRepo)
     val realGitEngine = com.example.github.RealGitEngine(prefsRepo)
+    val repoAbsorptionEngine = com.example.repos.RepoAbsorptionEngine(workspaceManager, memoryRepo, realGitEngine)
     val embeddedJsEngine = com.example.dev.EmbeddedJsRuntimeEngine()
     val nodeBridge = com.example.dev.NodeMobileBridge(appContext, embeddedJsEngine)
     val localDevRuntime = LocalDevRuntimeEngine(appContext, workspaceManager, realGitEngine, embeddedJsEngine)
@@ -1761,6 +1763,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         val existingClientId = youTubeApiClient.getSavedOAuthClientId()
         youTubeApiClient.saveCredentials(existingKey, existingClientId, clean)
         integrationManager.saveYouTubeCredentials(existingClientId, clean, existingKey)
+        Log.i("MayaYouTubeOAuth", "OAuth access token encrypted save ho gaya (length=${clean.length}). Ab channel stats fetch ho rahe hain.")
         _youtubeTestStatus.value = "Google OAuth token save ho gaya ✓ Ab channel stats fetch kar rahi hoon…"
         viewModelScope.launch {
             _isTestingYouTube.value = true
@@ -1772,6 +1775,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onYouTubeOAuthError(message: String) {
+        Log.e("MayaYouTubeOAuth", "YouTube OAuth error: $message")
         _isTestingYouTube.value = false
         _youtubeTestStatus.value = message
         _uiState.update { it.copy(settingsFeedback = message) }
@@ -1940,6 +1944,19 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             _isImportingGitHubSkill.value = true
             _githubSkillImportLog.value = "GitHub repo fetch & parse ho raha hai…"
             val res = gitHubSkillManager.importSkillFromRepo(repoUrl)
+            _isImportingGitHubSkill.value = false
+            _githubSkillImportLog.value = res.message
+            _uiState.update { it.copy(hubStatusBanner = res.message) }
+        }
+    }
+
+    fun absorbGitHubRepo(repoUrl: String) {
+        if (_isImportingGitHubSkill.value) return
+        viewModelScope.launch {
+            _isImportingGitHubSkill.value = true
+            _githubSkillImportLog.value = "GitHub repo clone + full code scan ho raha hai…"
+            _uiState.update { it.copy(hubStatusBanner = "GitHub repo absorb ho raha hai…") }
+            val res = repoAbsorptionEngine.absorb(repoUrl)
             _isImportingGitHubSkill.value = false
             _githubSkillImportLog.value = res.message
             _uiState.update { it.copy(hubStatusBanner = res.message) }

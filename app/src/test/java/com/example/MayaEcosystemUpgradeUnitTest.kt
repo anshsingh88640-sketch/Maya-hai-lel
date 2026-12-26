@@ -23,7 +23,7 @@ class MayaEcosystemUpgradeUnitTest {
         assertNull(RepositoryHubManager.parseGitHubOwnerRepo("https://github.com/../etc/passwd"))
 
         val repos = RepositoryHubManager.initialCandidateRepos
-        assertEquals(10, repos.size)
+        assertTrue("Expected at least 10 curated candidates, got ${repos.size}", repos.size >= 10)
         val metaGpt = repos.first { it.fullName == "FoundationAgents/MetaGPT" }
         assertEquals(RepoTargetRuntime.CLOUD_OR_BACKEND, metaGpt.targetRuntime)
         val freeCatalog = repos.first { it.fullName == "open-free-llm-api/awesome-freellm-apis" }

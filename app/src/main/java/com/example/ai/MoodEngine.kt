@@ -96,7 +96,7 @@ object MoodEngine {
         previousMood: MayaMood = MayaMood.NEUTRAL
     ): EmpathyReading {
         val lower = transcript.lowercase(Locale.ROOT).trim()
-        val reading = when {
+        val baseReading = when {
             lower.isEmpty() -> {
                 if (voiceEnergyRms > 0.72f) {
                     EmpathyReading(
@@ -181,6 +181,11 @@ object MoodEngine {
             )
         }
 
+        // Optional VADER sentiment fusion when the bundled lexicon is loaded (never overrides
+        // explicit Hinglish/Mummy/loyalty cues, only refines NEUTRAL readings and cue notes).
+        val vader = if (VaderSentimentEngine.isLoaded()) VaderSentimentEngine.analyze(transcript) else null
+        val reading = augmentWithVader(baseReading, vader, activePersona)
+
         history.add(reading)
         while (history.size > MAX_HISTORY) {
             history.removeAt(0)
@@ -208,6 +213,38 @@ object MoodEngine {
             MayaMood.ANGRY -> "[EMOTION CUE: ${stateNote.ifBlank { "Keep calm, supportive, and grounded. " }}Mood: ANGRY] "
             MayaMood.JEALOUS -> "[EMOTION CUE: Light playful tone in Aoede voice — stay kind, never manipulative. Mood: JEALOUS] "
             MayaMood.CARING -> "[EMOTION CUE: ${stateNote.ifBlank { "Gentle, warm, soothing Aoede tone. " }}Mood: CARING] "
+        }
+    }
+
+    private fun augmentWithVader(
+        base: EmpathyReading,
+        vader: SentimentReading?,
+        persona: MayaPersona
+    ): EmpathyReading {
+        if (vader == null) return base
+        val compound = vader.compound
+        val cues = base.matchedCues.toMutableList()
+        if (kotlin.math.abs(compound) >= 0.25f) {
+            cues.add("vader:${String.format(Locale.US, "%+.2f", compound)}")
+            vader.matchedPositive.firstOrNull()?.let { cues.add("pos:$it") }
+            vader.matchedNegative.firstOrNull()?.let { cues.add("neg:$it") }
+        }
+        return when {
+            base.probableState == EmotionalState.NEUTRAL && compound >= 0.45f -> base.copy(
+                probableState = EmotionalState.EXCITEMENT,
+                legacyMood = MayaMood.HAPPY,
+                confidence = 0.55f,
+                matchedCues = cues,
+                suggestedToneGuidance = "Sentiment looks positive; match the upbeat vibe with genuine warmth."
+            )
+            base.probableState == EmotionalState.NEUTRAL && compound <= -0.45f -> base.copy(
+                probableState = EmotionalState.SADNESS,
+                legacyMood = if (persona == MayaPersona.DOST) MayaMood.SAD else MayaMood.CARING,
+                confidence = 0.58f,
+                matchedCues = cues,
+                suggestedToneGuidance = "Sentiment looks low; sound gently supportive without claiming certainty."
+            )
+            else -> base.copy(matchedCues = cues)
         }
     }
 

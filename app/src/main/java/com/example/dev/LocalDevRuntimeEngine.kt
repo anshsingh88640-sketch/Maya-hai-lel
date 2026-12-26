@@ -99,6 +99,9 @@ class LocalDevRuntimeEngine(
         const val TERMUX_RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
         const val TERMUX_RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService"
         const val TERMUX_RUN_COMMAND_ACTION = "com.termux.RUN_COMMAND"
+        const val TERMUX_BIN_DIR = "/data/data/com.termux/files/usr/bin"
+        const val TERMUX_SETUP_SCRIPT =
+            "pkg update -y && pkg install -y python nodejs-lts git gh ffmpeg openssh termux-api && echo MAYA_TERMUX_READY"
 
         private const val MAX_OUTPUT_CHARS = 16_000
         private const val COMMAND_TIMEOUT_MS = 12_000L
@@ -393,6 +396,8 @@ class LocalDevRuntimeEngine(
                 putExtra("com.termux.RUN_COMMAND_ARGUMENTS", args)
                 if (!workDir.isNullOrBlank()) putExtra("com.termux.RUN_COMMAND_WORKDIR", workDir)
                 putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+                putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+                putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Maya AI")
             }
             context.startService(intent)
             "Dispatched to Termux: $executablePath ${args.joinToString(" ")}"
@@ -637,13 +642,43 @@ class LocalDevRuntimeEngine(
     private fun buildTermuxBridgeSummary(args: List<String>): Pair<String, Int> {
         val installed = isPackageInstalled(TERMUX_PACKAGE)
         val permitted = context.checkSelfPermission(TERMUX_RUN_COMMAND_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        val sub = args.firstOrNull()?.lowercase(Locale.ROOT).orEmpty()
+
+        if (sub == "open") {
+            if (!installed) {
+                return "Termux (com.termux) is not installed. Install official Termux from F-Droid, then retry 'termux open'." to 1
+            }
+            val launch = context.packageManager.getLaunchIntentForPackage(TERMUX_PACKAGE)
+                ?: return "Termux installed but launcher intent not found." to 1
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching {
+                context.startActivity(launch)
+                "Opened Termux." to 0
+            }.getOrElse { "Could not open Termux: ${it.message ?: "blocked"}" to 1 }
+        }
+
         if (!installed) {
-            return "External Termux (com.termux) is not installed. Maya's built-in workspace shell handles file/dev ops locally." to 1
+            return "External Termux (com.termux) is not installed. Maya's built-in workspace shell handles file/dev ops locally. " +
+                "For Python/Node/FFmpeg/Git-CLI heavy jobs, install official Termux (F-Droid) and run 'termux setup'." to 1
         }
         if (args.isEmpty()) {
-            return "Termux installed ✓ | RUN_COMMAND permitted: $permitted. Usage: termux /data/data/com.termux/files/usr/bin/python3 --version" to 0
+            return "Termux installed ✓ | RUN_COMMAND permitted: $permitted.\n" +
+                "Commands: termux setup (auto-install python/node/git/gh/ffmpeg) | termux open | termux <cmd> [args]" to 0
         }
-        return dispatchToTermux(args[0], args.drop(1).toTypedArray())
+
+        if (sub == "setup" || sub == "bootstrap") {
+            if (!permitted) {
+                return "Termux is installed, but RUN_COMMAND permission is not granted. Open Termux once, then allow Maya, or run inside Termux:\n$TERMUX_SETUP_SCRIPT" to 1
+            }
+            return dispatchToTermux("$TERMUX_BIN_DIR/bash", arrayOf("-c", TERMUX_SETUP_SCRIPT))
+                .fold(
+                    onSuccess = { "$it\nTermux setup started: pkg update + python, nodejs-lts, git, gh, ffmpeg, openssh, termux-api." to 0 },
+                    onFailure = { "$it; could not start Termux setup: ${it.message ?: "unknown error"}" to 1 }
+                )
+        }
+
+        val executable = if (args[0].startsWith("/")) args[0] else "$TERMUX_BIN_DIR/${args[0]}"
+        return dispatchToTermux(executable, args.drop(1).toTypedArray())
             .fold(onSuccess = { it to 0 }, onFailure = { (it.message ?: "Termux launch failed") to 1 })
     }
 
@@ -656,7 +691,7 @@ class LocalDevRuntimeEngine(
 
     private fun buildHelpText(): String = """
         Maya Local Workspace Terminal (Sandboxed to Projects/Coding)
-        Built-ins: help, status, pwd, ls, cd, mkdir, touch, cat, echo [> / >> file], rm [-r], cp, mv, wc, grep, sha256, du, df, env, projects, pkg list, termux, clear
+        Built-ins: help, status, pwd, ls, cd, mkdir, touch, cat, echo [> / >> file], rm [-r], cp, mv, wc, grep, sha256, du, df, env, projects, pkg list, termux [setup|open|cmd], clear
         System/Termux binaries (when present): uname, date, whoami, find, head, tail, python3, node, git, gh, curl, ffmpeg
     """.trimIndent()
 

@@ -121,13 +121,17 @@ class YouTubeApiClient(
             client.newCall(req).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 if (!res.isSuccessful) {
+                    val googleMessage = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+                    }.getOrDefault("")
                     val hint = when (res.code) {
                         401 -> "YouTube OAuth token expire/invalid hai (HTTP 401)."
                         403 -> "YouTube API quota khatam ya permission denied (HTTP 403)."
                         404 -> "Channel nahi mila (HTTP 404)."
                         else -> "YouTube API error (HTTP ${res.code})."
                     }
-                    return@withContext YouTubeChannelAnalytics(success = false, summaryMessage = hint)
+                    val detailed = if (googleMessage.isNotBlank()) "$hint Google error: $googleMessage" else hint
+                    return@withContext YouTubeChannelAnalytics(success = false, summaryMessage = detailed)
                 }
 
                 val json = runCatching { JSONObject(raw) }.getOrNull()

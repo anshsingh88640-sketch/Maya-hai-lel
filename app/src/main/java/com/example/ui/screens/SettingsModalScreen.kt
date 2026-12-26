@@ -740,7 +740,7 @@ private fun ApiKeySlotsSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Stored encrypted on-device. Routing order: Gemini → Groq → OpenRouter → Hugging Face with automatic retry on 429/timeout. Full keys never appear in logs or diagnostics.",
+                        text = "Stored encrypted on-device. Routing: Gemini (Live voice + chat, 5 keys) → Groq (fast text fallback, 2 keys) → OpenRouter (coding/reasoning, 2 keys) → Hugging Face (last fallback, 1 key). Auto-retry on 429/timeout. YouTube OAuth Client ID/Secret → API Manager tab. GitHub PAT → GitHub card below.",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant
                     )

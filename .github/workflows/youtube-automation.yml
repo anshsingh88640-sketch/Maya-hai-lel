@@ -91,9 +91,6 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           DEFAULT_PRIVACY_STATUS: ${{ inputs.privacy_status }}
@@ -102,9 +99,6 @@ jobs:
           {
             [ -n "$GEMINI_API_KEY" ] && echo "GEMINI_API_KEY=$GEMINI_API_KEY"
             [ -n "$OPENROUTER_API_KEY" ] && echo "OPENROUTER_API_KEY=$OPENROUTER_API_KEY"
-            [ -n "$OPENAI_API_KEY" ] && echo "OPENAI_API_KEY=$OPENAI_API_KEY"
-            [ -n "$ELEVENLABS_API_KEY" ] && echo "ELEVENLABS_API_KEY=$ELEVENLABS_API_KEY"
-            [ -n "$ELEVENLABS_VOICE_ID" ] && echo "ELEVENLABS_VOICE_ID=$ELEVENLABS_VOICE_ID"
             [ -n "$YOUTUBE_CLIENT_ID" ] && echo "YOUTUBE_CLIENT_ID=$YOUTUBE_CLIENT_ID"
             [ -n "$YOUTUBE_CLIENT_SECRET" ] && echo "YOUTUBE_CLIENT_SECRET=$YOUTUBE_CLIENT_SECRET"
             echo "DEFAULT_PRIVACY_STATUS=${DEFAULT_PRIVACY_STATUS:-private}"
@@ -176,6 +170,29 @@ jobs:
           sha256sum "$VIDEO_FILE" > maya_output/video.sha256
           echo "VERIFIED VIDEO: $VIDEO_FILE ($VIDEO_BYTES bytes)"
           ls -lh maya_output/
+
+      - name: Publish verified video to YouTube (mode=publish only)
+        if: ${{ inputs.mode == 'publish' }}
+        env:
+          YT_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TOPIC: ${{ inputs.topic }}
+          FORMAT: ${{ inputs.format }}
+          LANGUAGE: ${{ inputs.language }}
+          PRIVACY: ${{ inputs.privacy_status }}
+          CONFIRM_PUBLIC: ${{ inputs.confirm_public }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check \
+            google-api-python-client google-auth google-auth-oauthlib
+          VIDEO_FILE=$(find maya_output -type f \( -name "*.mp4" -o -name "*.mov" -o -name "*.mkv" -o -name "*.webm" \) | head -n 1)
+          export VIDEO_FILE
+          export TITLE="$TOPIC | Maya AI"
+          export DESCRIPTION="$TOPIC\n\nFormat: $FORMAT | Language: $LANGUAGE\nAuto-generated and verified by Maya AI pipeline on GitHub Actions."
+          THUMB_CANDIDATE=$(find maya_output -type f \( -iname "*thumb*.png" -o -iname "*thumb*.jpg" -o -iname "*thumb*.jpeg" \) | head -n 1 || true)
+          export THUMBNAIL="$THUMB_CANDIDATE"
+          python3 tools/youtube_upload.py
 
       - name: Upload verified video & metadata artifact
         uses: actions/upload-artifact@v4
