@@ -195,6 +195,14 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val nodeBridge = com.example.dev.NodeMobileBridge(appContext, embeddedJsEngine)
     val localDevRuntime = LocalDevRuntimeEngine(appContext, workspaceManager, realGitEngine, embeddedJsEngine)
     val medePackageManager = com.example.dev.MedePackageManager(appContext, workspaceManager)
+    val executionRouter = com.example.dev.UnifiedExecutionRouter(
+        packageManager = medePackageManager,
+        nodeBridge = nodeBridge
+    )
+    val safeSelfIntegrationEngine = com.example.repos.SafeSelfIntegrationEngine(
+        workspace = workspaceManager,
+        githubEngine = gitHubAutonomousEngine
+    )
     val medeTerminalManager = com.example.dev.MedeTerminalSessionManager(
         workspaceManager = workspaceManager,
         packageManager = medePackageManager,

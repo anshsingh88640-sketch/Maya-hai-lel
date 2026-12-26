@@ -72,6 +72,7 @@ class MedePackageManager(
             "unzip" to "ZIP extractor",
             "curl" to "HTTP CLI client",
             "wget" to "HTTP file fetcher",
+            "gh" to "GitHub CLI",
             "jq" to "JSON CLI processor"
         )
 
@@ -171,16 +172,89 @@ class MedePackageManager(
         }
     }
 
+    enum class ToolAvailability(val label: String) {
+        LOCAL("LOCAL"),
+        REMOTE("REMOTE"),
+        UNAVAILABLE("UNAVAILABLE")
+    }
+
+    data class ToolStatusEntry(
+        val tool: String,
+        val availability: ToolAvailability,
+        val version: String,
+        val sourcePathOrBackend: String,
+        val detail: String
+    )
+
+    fun isOfficialTermuxInstalled(): Boolean = runCatching {
+        context.packageManager.getPackageInfo("com.termux", 0)
+        true
+    }.getOrDefault(false)
+
+    fun hasTermuxRunCommandPermission(): Boolean = runCatching {
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            "com.termux.permission.RUN_COMMAND"
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun buildToolAvailabilityMatrix(): List<ToolStatusEntry> {
+        val termuxInstalled = isOfficialTermuxInstalled()
+        val remoteCapable = setOf("python3", "pip", "node", "npm", "git", "ffmpeg", "java", "javac", "gradle", "gh", "curl", "wget", "zip", "unzip")
+        return NATIVE_RUNTIME_PROBES.map { (tool, desc) ->
+            val resolved = probeNativeExecutablePath(tool)
+            val verifiedVer = if (resolved != null) verifyBinaryAndVersion(resolved, tool) else null
+            when {
+                resolved != null && verifiedVer != null -> ToolStatusEntry(
+                    tool = tool,
+                    availability = ToolAvailability.LOCAL,
+                    version = verifiedVer,
+                    sourcePathOrBackend = resolved,
+                    detail = desc
+                )
+                tool == "git" -> ToolStatusEntry(
+                    tool = tool,
+                    availability = ToolAvailability.LOCAL,
+                    version = com.example.github.RealGitEngine.jgitVersion(),
+                    sourcePathOrBackend = "Embedded Eclipse JGit",
+                    detail = "Pure-JVM Git (no Termux required)"
+                )
+                tool == "node" -> ToolStatusEntry(
+                    tool = tool,
+                    availability = ToolAvailability.LOCAL,
+                    version = EmbeddedJsRuntimeEngine.versionString(),
+                    sourcePathOrBackend = "Embedded Rhino JS (ES6-partial)",
+                    detail = "Pure-JVM JS engine; native addons route to REMOTE"
+                )
+                tool in remoteCapable -> ToolStatusEntry(
+                    tool = tool,
+                    availability = ToolAvailability.REMOTE,
+                    version = "cloud-worker",
+                    sourcePathOrBackend = if (termuxInstalled) "GitHub Actions / Official Termux" else "GitHub Actions Cloud Worker",
+                    detail = "$desc — not verified locally"
+                )
+                else -> ToolStatusEntry(
+                    tool = tool,
+                    availability = ToolAvailability.UNAVAILABLE,
+                    version = "unavailable",
+                    sourcePathOrBackend = "none",
+                    detail = "$desc — binary missing or version check failed"
+                )
+            }
+        }
+    }
+
     fun discoverNativeRuntimes(): List<MedePackage> {
         return NATIVE_RUNTIME_PROBES.map { (tool, desc) ->
             val resolved = probeNativeExecutablePath(tool)
-            if (resolved != null) {
+            val verifiedVer = if (resolved != null) verifyBinaryAndVersion(resolved, tool) else null
+            if (resolved != null && verifiedVer != null) {
                 MedePackage(
                     packageId = "runtime.$tool",
                     name = tool,
-                    version = readBinaryVersionQuick(resolved, tool),
+                    version = verifiedVer,
                     type = MedePackageType.NATIVE_RUNTIME,
-                    description = "$desc — detected at $resolved",
+                    description = "$desc — verified at $resolved",
                     status = MedePackageStatus.INSTALLED,
                     installPath = resolved
                 )
@@ -190,7 +264,7 @@ class MedePackageManager(
                     name = tool,
                     version = "unbundled",
                     type = MedePackageType.NATIVE_RUNTIME,
-                    description = "$desc — not installed locally; use GitHub Actions cloud worker or packaged native binary.",
+                    description = "$desc — not verified locally; use GitHub Actions cloud worker or optional official Termux.",
                     status = MedePackageStatus.CLOUD_ONLY
                 )
             }
@@ -533,22 +607,33 @@ class MedePackageManager(
         report
     }
 
-    private fun readBinaryVersionQuick(path: String, tool: String): String {
-        val flag = if (tool == "ffmpeg") "-version" else "--version"
+    /**
+     * Strict real execution/version check: NEVER reports a binary as installed
+     * unless execution exits cleanly (code 0) or produces verifiable version output.
+     */
+    fun verifyBinaryAndVersion(path: String, tool: String): String? {
+        val flag = when (tool) {
+            "ffmpeg" -> "-version"
+            "sh" -> "-c"
+            "toybox" -> "--version"
+            "java" -> "-version"
+            else -> "--version"
+        }
+        val cmd = if (tool == "sh") listOf(path, "-c", "echo sh-ok") else listOf(path, flag)
         return runCatching {
-            val p = ProcessBuilder(path, flag).redirectErrorStream(true).start()
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
             val finished = p.waitFor(2, TimeUnit.SECONDS)
             if (!finished) {
                 p.destroyForcibly()
-                return@runCatching "installed"
+                return@runCatching null
             }
-            p.inputStream.bufferedReader().readText()
+            val output = p.inputStream.bufferedReader().readText()
                 .lineSequence()
                 .firstOrNull { it.isNotBlank() }
-                ?.take(48)
+                ?.take(64)
                 ?.trim()
-                ?: "installed"
-        }.getOrDefault("installed")
+            if (p.exitValue() == 0 && !output.isNullOrBlank()) output else null
+        }.getOrNull()
     }
 
     private fun upsertRegistryEntry(pkg: MedePackage) {

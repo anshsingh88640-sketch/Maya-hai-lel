@@ -144,4 +144,77 @@ class ThermalStorageGuardian(
             freeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
         }.getOrDefault(0.0)
     }
+
+    data class DeviceResourceBudget(
+        val tempCelsius: Float,
+        val freeStorageGb: Double,
+        val freeRamMb: Long,
+        val batteryPercent: Int,
+        val isCharging: Boolean,
+        val allowHeavyLocalTask: Boolean,
+        val maxConcurrentAgents: Int,
+        val shouldOffloadToCloud: Boolean,
+        val reason: String
+    )
+
+    fun evaluateDeviceBudget(): DeviceResourceBudget {
+        val intent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+        val tempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0).let { if (it > 0) it / 10f else 0f }
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val freeGb = readFreeInternalStorageGb()
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        runCatching { am?.getMemoryInfo(memInfo) }
+        val freeRamMb = memInfo.availMem / (1024L * 1024L)
+
+        val hot = tempC >= THERMAL_THRESHOLD_C
+        val lowStorage = freeGb in 0.01..STORAGE_THRESHOLD_GB
+        val lowBattery = batteryPct < 20 && !charging
+        val lowRam = freeRamMb in 1L..900L
+        val offload = hot || lowBattery || lowRam
+        val maxAgents = when {
+            hot || lowBattery || lowRam -> 1
+            batteryPct < 40 && !charging -> 2
+            else -> 3
+        }
+        val reason = buildString {
+            if (hot) append("Thermal ${tempC}°C >= ${THERMAL_THRESHOLD_C}°C; ")
+            if (lowStorage) append("Low storage ${String.format(Locale.US, "%.1f", freeGb)}GB; ")
+            if (lowBattery) append("Battery $batteryPct% (not charging); ")
+            if (lowRam) append("Free RAM ${freeRamMb}MB; ")
+            if (isEmpty()) append("Healthy (8GB-class mobile budget OK).")
+        }.trim()
+
+        return DeviceResourceBudget(
+            tempCelsius = tempC,
+            freeStorageGb = freeGb,
+            freeRamMb = freeRamMb,
+            batteryPercent = batteryPct,
+            isCharging = charging,
+            allowHeavyLocalTask = !offload && !lowStorage,
+            maxConcurrentAgents = maxAgents,
+            shouldOffloadToCloud = offload,
+            reason = reason
+        )
+    }
+
+    /**
+     * Safely removes ONLY stale temporary files inside app cacheDir (never touches user memories or backups).
+     */
+    fun cleanupStaleTempFiles(olderThanHours: Long = 24L): Int {
+        val cutoff = System.currentTimeMillis() - olderThanHours.coerceAtLeast(1L) * 3_600_000L
+        var removed = 0
+        runCatching {
+            context.cacheDir.walkBottomUp()
+                .filter { it != context.cacheDir && it.isFile && it.lastModified() < cutoff && it.name.endsWith(".tmp") }
+                .forEach { f ->
+                    if (f.delete()) removed++
+                }
+        }
+        return removed
+    }
 }

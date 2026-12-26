@@ -1,4 +1,4 @@
-name: Maya YouTube Automation (darkzOGx/youtube-automation-agent)
+name: Maya YouTube Automation (Verified Fail-Fast Pipeline)
 
 on:
   workflow_dispatch:
@@ -15,6 +15,16 @@ on:
         options:
           - shorts
           - long
+      language:
+        description: "Primary script language (hi, bho, hinglish, en)"
+        required: false
+        default: "hi"
+        type: choice
+        options:
+          - hi
+          - bho
+          - hinglish
+          - en
       mode:
         description: "generate (artifact only) or publish (requires YouTube OAuth secrets)"
         required: false
@@ -24,7 +34,7 @@ on:
           - generate
           - publish
       privacy_status:
-        description: "Default YouTube privacy status if uploading"
+        description: "YouTube privacy status (defaults to private)"
         required: false
         default: "private"
         type: choice
@@ -32,6 +42,11 @@ on:
           - private
           - unlisted
           - public
+      confirm_public:
+        description: "Type YES to confirm public publishing (ignored for private/unlisted)"
+        required: false
+        default: "NO"
+        type: string
 
 permissions:
   contents: read
@@ -41,6 +56,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Guard public publishing consent
+        env:
+          MODE: ${{ inputs.mode }}
+          PRIVACY: ${{ inputs.privacy_status }}
+          CONFIRM_PUBLIC: ${{ inputs.confirm_public }}
+        run: |
+          if [ "$MODE" = "publish" ] && [ "$PRIVACY" = "public" ] && [ "$CONFIRM_PUBLIC" != "YES" ]; then
+            echo "::error::Public publishing blocked: explicit owner confirmation (confirm_public=YES) is required. Defaulting to private only."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -49,10 +75,10 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg and jq
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq ffmpeg jq
 
       - name: Clone darkzOGx/youtube-automation-agent
         run: |
@@ -72,6 +98,7 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           DEFAULT_PRIVACY_STATUS: ${{ inputs.privacy_status }}
         run: |
+          set -euo pipefail
           {
             [ -n "$GEMINI_API_KEY" ] && echo "GEMINI_API_KEY=$GEMINI_API_KEY"
             [ -n "$OPENROUTER_API_KEY" ] && echo "OPENROUTER_API_KEY=$OPENROUTER_API_KEY"
@@ -83,29 +110,78 @@ jobs:
             echo "DEFAULT_PRIVACY_STATUS=${DEFAULT_PRIVACY_STATUS:-private}"
           } > .env
 
-      - name: Run video generation pipeline
+      - name: Run video generation pipeline (fail-fast — never fake demo success)
         working-directory: yt-agent
         env:
           TOPIC: ${{ inputs.topic }}
           FORMAT: ${{ inputs.format }}
+          LANGUAGE: ${{ inputs.language }}
           MODE: ${{ inputs.mode }}
+          PRIVACY: ${{ inputs.privacy_status }}
         run: |
+          set -euo pipefail
           mkdir -p ../maya_output
-          echo "{\"topic\":\"$TOPIC\",\"format\":\"$FORMAT\",\"mode\":\"$MODE\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > ../maya_output/run_meta.json
-          echo "Running youtube-automation-agent for topic: $TOPIC ($FORMAT, mode=$MODE)"
-          # NOTE: Review darkzOGx/youtube-automation-agent package.json scripts for your preferred CLI command.
-          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.generate ? 0 : 1)"; then
-            npm run generate -- --topic "$TOPIC" --format "$FORMAT" || cp -r output/. ../maya_output/ 2>/dev/null || true
-          else
-            npm run demo -- --topic "$TOPIC" || true
-          fi
-          cp -r output/. ../maya_output/ 2>/dev/null || true
-          ls -la ../maya_output
+          jq -n \
+            --arg topic "$TOPIC" \
+            --arg format "$FORMAT" \
+            --arg language "$LANGUAGE" \
+            --arg mode "$MODE" \
+            --arg privacy "$PRIVACY" \
+            --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{topic:$topic, format:$format, language:$language, mode:$mode, privacy_status:$privacy, timestamp:$timestamp}' \
+            > ../maya_output/run_meta.json
 
-      - name: Upload generated video & metadata artifact
+          if [ -z "${TOPIC// }" ]; then
+            echo "::error::Topic input is empty."
+            exit 1
+          fi
+
+          if ! node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.generate ? 0 : 1)"; then
+            echo "::error::Required npm 'generate' script is missing from upstream package.json. Refusing demo fallback."
+            exit 1
+          fi
+
+          echo "Running verified generation for topic=$TOPIC ($FORMAT, lang=$LANGUAGE, mode=$MODE)"
+          npm run generate -- --topic "$TOPIC" --format "$FORMAT" --language "$LANGUAGE"
+
+          if [ ! -d output ]; then
+            echo "::error::Expected output directory was not produced."
+            exit 1
+          fi
+          cp -r output/. ../maya_output/
+
+      - name: Verify video artifact integrity (exists, non-empty, valid ffprobe, metadata)
+        run: |
+          set -euo pipefail
+          if [ ! -s maya_output/run_meta.json ]; then
+            echo "::error::Required run_meta.json metadata is missing or empty."
+            exit 1
+          fi
+          jq -e '.topic and .format and .privacy_status and .timestamp' maya_output/run_meta.json > /dev/null
+
+          VIDEO_FILE=$(find maya_output -type f \( -name "*.mp4" -o -name "*.mov" -o -name "*.mkv" -o -name "*.webm" \) | head -n 1 || true)
+          if [ -z "$VIDEO_FILE" ]; then
+            echo "::error::No output video file found in maya_output/."
+            exit 1
+          fi
+          VIDEO_BYTES=$(wc -c < "$VIDEO_FILE")
+          if [ "$VIDEO_BYTES" -lt 10240 ]; then
+            echo "::error::Output video $VIDEO_FILE is empty or too small ($VIDEO_BYTES bytes)."
+            exit 1
+          fi
+          if ! ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,duration -of default=noprint_wrappers=1 "$VIDEO_FILE"; then
+            echo "::error::ffprobe validation failed — $VIDEO_FILE is invalid or corrupt."
+            exit 1
+          fi
+          sha256sum "$VIDEO_FILE" > maya_output/video.sha256
+          echo "VERIFIED VIDEO: $VIDEO_FILE ($VIDEO_BYTES bytes)"
+          ls -lh maya_output/
+
+      - name: Upload verified video & metadata artifact
         uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: maya-youtube-output
           path: maya_output/
+          if-no-files-found: error
           retention-days: 7

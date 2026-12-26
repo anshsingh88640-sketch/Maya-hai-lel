@@ -299,6 +299,13 @@ class MedeTerminalSessionManager(
                 ok(session, rawCmd, "Storage: ${hw.freeStorageMb}MB free / ${hw.totalStorageMb}MB total", started)
             }
             "pkg" -> handlePkg(session, rawCmd, args, started)
+            "tools" -> {
+                val matrix = packageManager.buildToolAvailabilityMatrix()
+                val text = matrix.joinToString("\n") { t ->
+                    "${t.tool.padEnd(10)} [${t.availability.label.padEnd(11)}] ${t.version.take(28)} — ${t.sourcePathOrBackend}"
+                }
+                ok(session, rawCmd, text, started)
+            }
             "termux" -> handleTermux(session, rawCmd, args, cwd, started)
             "npm" -> handleNpm(session, rawCmd, args, cwd, started)
             "git" -> if (gitEngine != null) handleEmbeddedGit(session, rawCmd, args, cwd, started) else runNativeIfAvailable(session, rawCmd, verb, args, cwd, timeoutMs, started)
