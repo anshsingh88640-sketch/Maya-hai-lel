@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,6 +24,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -59,6 +63,10 @@ import com.example.ui.screens.WhiteboardOverlayScreen
 import com.example.ui.theme.MayaAiTheme
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        private const val YT_OAUTH_TAG = "MayaYouTubeOAuth"
+    }
 
     private val viewModel: MayaViewModel by viewModels()
     private var resumeTickState = mutableIntStateOf(0)
@@ -283,64 +291,103 @@ class MainActivity : ComponentActivity() {
                 val youtubeAuthLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartIntentSenderForResult()
                 ) { activityResult ->
-                    if (activityResult.resultCode == Activity.RESULT_OK && activityResult.data != null) {
-                        runCatching {
-                            val authResult = Identity.getAuthorizationClient(this@MainActivity)
-                                .getAuthorizationResultFromIntent(activityResult.data!!)
-                            val token = authResult.accessToken
-                            if (!token.isNullOrBlank()) {
-                                viewModel.onYouTubeOAuthTokenReceived(token)
-                            } else {
-                                viewModel.onYouTubeOAuthError("Google OAuth access token nahi mila. Console scopes check karein.")
-                            }
-                        }.onFailure { err ->
-                            viewModel.onYouTubeOAuthError("YouTube OAuth error: ${err.message ?: "unknown"}")
-                        }
+                    val resultCode = activityResult.resultCode
+                    val data = activityResult.data
+                    val extraKeys = data?.extras?.keySet()?.joinToString(",") ?: "none"
+                    Log.i(
+                        YT_OAUTH_TAG,
+                        "Consent result: resultCode=$resultCode dataPresent=${data != null} extras=[$extraKeys]"
+                    )
+                    if (data == null) {
+                        val codeText = if (resultCode == Activity.RESULT_CANCELED) "0 (RESULT_CANCELED)" else resultCode.toString()
+                        val reason = "Google consent fail hua (resultCode=$codeText, data=null). " +
+                            "Agar aapne khud cancel nahi kiya: OAuth consent screen me app Testing mode me ho to apna Google account 'Test users' me add karo, YouTube Data API v3 enable karo, aur Android OAuth client me package + SHA-1 match karo."
+                        Log.e(YT_OAUTH_TAG, reason)
+                        viewModel.onYouTubeOAuthError(reason)
                     } else {
-                        viewModel.onYouTubeOAuthError("Google YouTube connect cancel ho gaya.")
+                        val parsed = runCatching {
+                            Identity.getAuthorizationClient(this@MainActivity)
+                                .getAuthorizationResultFromIntent(data)
+                        }
+                        val authResult = parsed.getOrNull()
+                        val token = authResult?.accessToken?.trim().orEmpty()
+                        if (token.isNotEmpty()) {
+                            Log.i(
+                                YT_OAUTH_TAG,
+                                "Access token mil gaya. grantedScopes=${authResult?.grantedScopes?.joinToString(" ") ?: "unknown"}"
+                            )
+                            viewModel.onYouTubeOAuthTokenReceived(token)
+                        } else {
+                            val parseError = parsed.exceptionOrNull()?.let {
+                                "${it.javaClass.simpleName}: ${it.message ?: "no message"}"
+                            } ?: "AuthorizationResult me accessToken empty tha (resultCode=$resultCode)"
+                            Log.e(YT_OAUTH_TAG, "Token nahi mila: $parseError")
+                            viewModel.onYouTubeOAuthError("Google ne access token nahi diya (resultCode=$resultCode): $parseError")
+                        }
                     }
                 }
 
                 val connectYouTubeWithGoogle = {
                     val requestedScopes = listOf(
-                        Scope("https://www.googleapis.com/auth/youtube.readonly"),
-                        Scope("https://www.googleapis.com/auth/youtube.upload"),
+                        Scope("https://www.googleapis.com/auth/youtube"),
                         Scope("https://www.googleapis.com/auth/yt-analytics.readonly"),
-                        Scope("https://www.googleapis.com/auth/yt-analytics-monetary.readonly"),
                         Scope("https://www.googleapis.com/auth/drive.file"),
                         Scope("https://www.googleapis.com/auth/spreadsheets")
                     )
-                    val request = AuthorizationRequest.builder()
-                        .setRequestedScopes(requestedScopes)
-                        .build()
-                    Identity.getAuthorizationClient(this@MainActivity)
-                        .authorize(request)
-                        .addOnSuccessListener { result ->
-                            if (result.hasResolution()) {
-                                val pi = result.pendingIntent
-                                if (pi != null) {
-                                    runCatching {
-                                        youtubeAuthLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-                                    }.onFailure { err ->
-                                        viewModel.onYouTubeOAuthError("Consent screen open nahi hua: ${err.message ?: "error"}")
+                    val gms = GoogleApiAvailability.getInstance()
+                    val gmsStatus = gms.isGooglePlayServicesAvailable(this@MainActivity)
+                    if (gmsStatus != ConnectionResult.SUCCESS) {
+                        val msg = "Google Play Services unavailable (code=$gmsStatus: ${gms.getErrorString(gmsStatus)})."
+                        Log.e(YT_OAUTH_TAG, msg)
+                        viewModel.onYouTubeOAuthError(msg)
+                    } else {
+                        Log.i(
+                            YT_OAUTH_TAG,
+                            "Starting Google authorization. scopes=${requestedScopes.joinToString(" ") { it.toString() }}"
+                        )
+                        val request = AuthorizationRequest.builder()
+                            .setRequestedScopes(requestedScopes)
+                            .build()
+                        Identity.getAuthorizationClient(this@MainActivity)
+                            .authorize(request)
+                            .addOnSuccessListener { result ->
+                                Log.i(
+                                    YT_OAUTH_TAG,
+                                    "authorize() result: hasResolution=${result.hasResolution()} tokenPresent=${!result.accessToken.isNullOrBlank()} grantedScopes=${result.grantedScopes?.joinToString(" ") ?: "none"}"
+                                )
+                                if (result.hasResolution()) {
+                                    val pi = result.pendingIntent
+                                    if (pi != null) {
+                                        runCatching {
+                                            youtubeAuthLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                        }.onFailure { err ->
+                                            val msg = "Consent screen open nahi hua: ${err.javaClass.simpleName}: ${err.message ?: "unknown error"}"
+                                            Log.e(YT_OAUTH_TAG, msg, err)
+                                            viewModel.onYouTubeOAuthError(msg)
+                                        }
+                                    } else {
+                                        val msg = "Google consent PendingIntent null aaya (hasResolution=true)."
+                                        Log.e(YT_OAUTH_TAG, msg)
+                                        viewModel.onYouTubeOAuthError(msg)
                                     }
                                 } else {
-                                    viewModel.onYouTubeOAuthError("Google consent intent unavailable.")
-                                }
-                            } else {
-                                val token = result.accessToken
-                                if (!token.isNullOrBlank()) {
-                                    viewModel.onYouTubeOAuthTokenReceived(token)
-                                } else {
-                                    viewModel.onYouTubeOAuthError("Token empty aaya — Google Cloud mein Android OAuth client + SHA-1 check karein.")
+                                    val token = result.accessToken
+                                    if (!token.isNullOrBlank()) {
+                                        viewModel.onYouTubeOAuthTokenReceived(token)
+                                    } else {
+                                        val msg = "Google authorize() ne empty token diya (hasResolution=false). grantedScopes=${result.grantedScopes?.joinToString(" ") ?: "none"}"
+                                        Log.e(YT_OAUTH_TAG, msg)
+                                        viewModel.onYouTubeOAuthError(msg)
+                                    }
                                 }
                             }
-                        }
-                        .addOnFailureListener { err ->
-                            viewModel.onYouTubeOAuthError(
-                                "Google OAuth fail hua: ${err.message ?: "check SHA-1 & YouTube APIs in Google Cloud Console"}"
-                            )
-                        }
+                            .addOnFailureListener { err ->
+                                val statusCode = (err as? ApiException)?.statusCode
+                                val msg = "Google OAuth fail hua (statusCode=${statusCode ?: "n/a"}, ${err.javaClass.simpleName}: ${err.message ?: "no message"}). Google Cloud me package + SHA-1 Android OAuth client aur OAuth consent screen check karo."
+                                Log.e(YT_OAUTH_TAG, msg, err)
+                                viewModel.onYouTubeOAuthError(msg)
+                            }
+                    }
                     Unit
                 }
 

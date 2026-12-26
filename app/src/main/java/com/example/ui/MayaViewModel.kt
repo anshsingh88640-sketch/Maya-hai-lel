@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -1762,6 +1763,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         val existingClientId = youTubeApiClient.getSavedOAuthClientId()
         youTubeApiClient.saveCredentials(existingKey, existingClientId, clean)
         integrationManager.saveYouTubeCredentials(existingClientId, clean, existingKey)
+        Log.i("MayaYouTubeOAuth", "OAuth access token encrypted save ho gaya (length=${clean.length}). Ab channel stats fetch ho rahe hain.")
         _youtubeTestStatus.value = "Google OAuth token save ho gaya ✓ Ab channel stats fetch kar rahi hoon…"
         viewModelScope.launch {
             _isTestingYouTube.value = true
@@ -1773,6 +1775,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onYouTubeOAuthError(message: String) {
+        Log.e("MayaYouTubeOAuth", "YouTube OAuth error: $message")
         _isTestingYouTube.value = false
         _youtubeTestStatus.value = message
         _uiState.update { it.copy(settingsFeedback = message) }
