@@ -65,7 +65,7 @@ Honest limit: Android app khud ka APK runtime me patch nahi kar sakti. Absorbed 
 
 - Video **GitHub Actions cloud par banti hai** (`youtube-automation.yml` → `darkzOGx/youtube-automation-agent` + FFmpeg).
 - **Aapko sirf 1 baar GitHub repo Secrets daalne hain:**
-  `GEMINI_API_KEY`, `OPENROUTER_API_KEY` (optional), `OPENAI_API_KEY` (optional), `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` (optional), `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`.
+  `GEMINI_API_KEY`, `OPENROUTER_API_KEY` (optional), `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`.
 - Uske baad Maya se bolo: "Maya, YouTube par [topic] ki short video banao aur upload karo".
   Maya `youtube_automation_workflow` tool chalati hai (`mode=publish`, `privacyStatus`, `language`, `confirmPublic`), status poll karti hai, aur complete hone par batati hai.
 - Public upload ke liye `confirmPublic=YES` zaroori hai (safety gate). Default private rehta hai.

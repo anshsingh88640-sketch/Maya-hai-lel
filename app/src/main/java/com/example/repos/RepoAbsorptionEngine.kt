@@ -67,7 +67,7 @@ class RepoAbsorptionEngine(
         private val FEATURE_RULES: List<Pair<String, List<String>>> = listOf(
             "YouTube video build & upload" to listOf("youtube", "upload", "shorts"),
             "Video / audio editing (FFmpeg)" to listOf("ffmpeg", "moviepy", "video edit"),
-            "Voice / TTS" to listOf("tts", "texttospeech", "elevenlabs", "voice"),
+            "Voice / TTS" to listOf("tts", "texttospeech", "voice"),
             "Speech recognition" to listOf("whisper", "speechrecog", "transcribe"),
             "AI agents & tool calling" to listOf("agent", "tool_call", "function_call", "mcp"),
             "Autonomous coding" to listOf("swe-agent", "coding agent", "code edit", "patch"),

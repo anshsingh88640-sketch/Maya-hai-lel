@@ -91,9 +91,6 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           DEFAULT_PRIVACY_STATUS: ${{ inputs.privacy_status }}
@@ -102,9 +99,6 @@ jobs:
           {
             [ -n "$GEMINI_API_KEY" ] && echo "GEMINI_API_KEY=$GEMINI_API_KEY"
             [ -n "$OPENROUTER_API_KEY" ] && echo "OPENROUTER_API_KEY=$OPENROUTER_API_KEY"
-            [ -n "$OPENAI_API_KEY" ] && echo "OPENAI_API_KEY=$OPENAI_API_KEY"
-            [ -n "$ELEVENLABS_API_KEY" ] && echo "ELEVENLABS_API_KEY=$ELEVENLABS_API_KEY"
-            [ -n "$ELEVENLABS_VOICE_ID" ] && echo "ELEVENLABS_VOICE_ID=$ELEVENLABS_VOICE_ID"
             [ -n "$YOUTUBE_CLIENT_ID" ] && echo "YOUTUBE_CLIENT_ID=$YOUTUBE_CLIENT_ID"
             [ -n "$YOUTUBE_CLIENT_SECRET" ] && echo "YOUTUBE_CLIENT_SECRET=$YOUTUBE_CLIENT_SECRET"
             echo "DEFAULT_PRIVACY_STATUS=${DEFAULT_PRIVACY_STATUS:-private}"

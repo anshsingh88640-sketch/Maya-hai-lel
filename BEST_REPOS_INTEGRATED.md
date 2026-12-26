@@ -35,7 +35,7 @@ from GitHub in the app (`RepositoryHubManager.inspectGitHubRepository`).
 | Secret | Used by | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` (and optional `GEMINI_API_KEY_1..5`) | YouTube workflow | Script/voice generation |
-| `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | YouTube workflow | Optional model/voice providers |
+| `OPENROUTER_API_KEY` | YouTube workflow | Optional model provider |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | YouTube workflow publish step | Upload to the channel |
 | `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` (optional) | Release builds | Signed release APK |
 
