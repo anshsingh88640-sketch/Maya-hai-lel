@@ -46,6 +46,18 @@ This document records the exact GitHub repositories evaluated during the **Three
 
 ---
 
+## 4. `cjhutto/vaderSentiment`
+- **Source:** `https://github.com/cjhutto/vaderSentiment`
+- **License:** **MIT License**
+- **Used / Adapted:** Official `vader_lexicon.txt` bundled read-only at `app/src/main/assets/emotion/vader_lexicon.txt`; rule-based scoring logic ported to Kotlin in `com.example.ai.VaderSentimentEngine` (negation, boosters, ALLCAPS, punctuation emphasis, `but` contrast, special idioms) and fused into `MoodEngine` as a sentiment cue. A small Hinglish add-on lexicon was added by Maya AI.
+- **Citation:** Hutto, C.J. & Gilbert, E.E. (2014). VADER: A Parsimonious Rule-based Model for Sentiment Analysis of Social Media Text. ICWSM-14.
+
+## 5. Evaluated YouTube / Coding / Voice Repositories (not bundled in APK)
+- `darkzOGx/youtube-automation-agent` (MIT, ~5.8k stars) — run on GitHub Actions by `.github/workflows/youtube-automation.yml`.
+- `metiutek/tube-assistant` (MIT) — catalog reference for the cloud YouTube pipeline.
+- `SWE-agent/mini-swe-agent` (MIT), `cline/cline` (Apache-2.0), `OpenHands/OpenHands` (MIT) — cloud/backend coding agents, catalog only.
+- `k2-fsa/sherpa-onnx` (Apache-2.0) — optional future on-device neural TTS; model weight licenses are separate.
+
 ## Additional Bundled Runtime Libraries (Existing)
 - **Eclipse JGit** (`org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r`) — EDL 1.0 (BSD-style)
 - **Mozilla Rhino** (`org.mozilla:rhino:1.7.15`) — MPL 2.0

@@ -45,6 +45,8 @@ class MayaApplication : Application() {
         super.onCreate()
         sanitizeWebViewSeedFiles()
         installCrashGuard()
+        // Warm the bundled VADER sentiment lexicon (MIT, cjhutto/vaderSentiment) for emotion fusion.
+        runCatching { com.example.ai.VaderSentimentEngine.ensureLoaded(this) }
     }
 
     /**

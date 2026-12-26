@@ -177,6 +177,29 @@ jobs:
           echo "VERIFIED VIDEO: $VIDEO_FILE ($VIDEO_BYTES bytes)"
           ls -lh maya_output/
 
+      - name: Publish verified video to YouTube (mode=publish only)
+        if: ${{ inputs.mode == 'publish' }}
+        env:
+          YT_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TOPIC: ${{ inputs.topic }}
+          FORMAT: ${{ inputs.format }}
+          LANGUAGE: ${{ inputs.language }}
+          PRIVACY: ${{ inputs.privacy_status }}
+          CONFIRM_PUBLIC: ${{ inputs.confirm_public }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check \
+            google-api-python-client google-auth google-auth-oauthlib
+          VIDEO_FILE=$(find maya_output -type f \( -name "*.mp4" -o -name "*.mov" -o -name "*.mkv" -o -name "*.webm" \) | head -n 1)
+          export VIDEO_FILE
+          export TITLE="$TOPIC | Maya AI"
+          export DESCRIPTION="$TOPIC\n\nFormat: $FORMAT | Language: $LANGUAGE\nAuto-generated and verified by Maya AI pipeline on GitHub Actions."
+          THUMB_CANDIDATE=$(find maya_output -type f \( -iname "*thumb*.png" -o -iname "*thumb*.jpg" -o -iname "*thumb*.jpeg" \) | head -n 1 || true)
+          export THUMBNAIL="$THUMB_CANDIDATE"
+          python3 tools/youtube_upload.py
+
       - name: Upload verified video & metadata artifact
         uses: actions/upload-artifact@v4
         if: success()

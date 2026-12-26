@@ -188,6 +188,76 @@ class RepositoryHubManager(
                 targetRuntime = RepoTargetRuntime.ANDROID_EVALUATION,
                 riskSummary = "Research reference — check compatibility with Android 15 security rules.",
                 integrationNotes = "Use ideas to improve Maya's legitimate Accessibility Service workflows."
+            ),
+            EvaluatedRepository(
+                fullName = "cjhutto/vaderSentiment",
+                url = "https://github.com/cjhutto/vaderSentiment",
+                description = "VADER rule-based sentiment analysis lexicon and scoring engine (MIT).",
+                primaryLanguage = "Python / Lexicon",
+                licenseName = "MIT",
+                targetRuntime = RepoTargetRuntime.ANDROID_EVALUATION,
+                riskSummary = "Low risk: lexicon + rules only, no code execution. English-focused; Hinglish add-on added by Maya.",
+                integrationNotes = "INTEGRATED: lexicon bundled at assets/emotion/vader_lexicon.txt and ported to com.example.ai.VaderSentimentEngine."
+            ),
+            EvaluatedRepository(
+                fullName = "k2-fsa/sherpa-onnx",
+                url = "https://github.com/k2-fsa/sherpa-onnx",
+                description = "On-device offline speech recognition and neural TTS with Android/Kotlin support.",
+                primaryLanguage = "C++ / Kotlin",
+                licenseName = "Apache 2.0",
+                targetRuntime = RepoTargetRuntime.ANDROID_EVALUATION,
+                riskSummary = "APK grows by tens of MB per voice model; model weight licenses must be checked separately.",
+                integrationNotes = "Optional future on-device neural voice. Maya currently uses Gemini Aoede + natural-cadence Android TTS fallback."
+            ),
+            EvaluatedRepository(
+                fullName = "darkzOGx/youtube-automation-agent",
+                url = "https://github.com/darkzOGx/youtube-automation-agent",
+                description = "End-to-end YouTube automation agent (script, voice, footage, thumbnail, upload).",
+                primaryLanguage = "JavaScript / Node.js",
+                licenseName = "MIT",
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
+                riskSummary = "Runs on GitHub Actions runners only; needs user-supplied AI/YouTube secrets.",
+                integrationNotes = "INTEGRATED via .github/workflows/youtube-automation.yml (generate + verified artifact + optional upload)."
+            ),
+            EvaluatedRepository(
+                fullName = "metiutek/tube-assistant",
+                url = "https://github.com/metiutek/tube-assistant",
+                description = "Python YouTube content pipeline: script, TTS, footage, FFmpeg edit, thumbnails, upload.",
+                primaryLanguage = "Python",
+                licenseName = "MIT",
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
+                riskSummary = "Server/desktop dependencies; not embeddable in APK.",
+                integrationNotes = "Reference for Maya's heavy cloud YouTube worker. Fetch and audit before adopting."
+            ),
+            EvaluatedRepository(
+                fullName = "SWE-agent/mini-swe-agent",
+                url = "https://github.com/SWE-agent/mini-swe-agent",
+                description = "Minimal autonomous software-engineering agent (Python, MIT).",
+                primaryLanguage = "Python",
+                licenseName = "MIT",
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
+                riskSummary = "Needs sandboxed compute; never run on device without approval gating.",
+                integrationNotes = "Pattern reference for Maya's coding team; Maya's native PlanActObserveAgentLoop already implements the loop."
+            ),
+            EvaluatedRepository(
+                fullName = "cline/cline",
+                url = "https://github.com/cline/cline",
+                description = "Autonomous coding agent with SDK and headless CLI (TypeScript).",
+                primaryLanguage = "TypeScript",
+                licenseName = "Apache 2.0",
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
+                riskSummary = "Large Node.js toolchain; needs user API keys.",
+                integrationNotes = "Can be called as a GitHub Actions coding worker later; not bundled in APK."
+            ),
+            EvaluatedRepository(
+                fullName = "OpenHands/OpenHands",
+                url = "https://github.com/OpenHands/OpenHands",
+                description = "Self-hosted autonomous coding agent platform (MIT).",
+                primaryLanguage = "Python / TypeScript",
+                licenseName = "MIT",
+                targetRuntime = RepoTargetRuntime.CLOUD_OR_BACKEND,
+                riskSummary = "Needs its own runtime container; not an Android library.",
+                integrationNotes = "Optional remote coding backend; inspect license and resource needs before adopting."
             )
         )
     }
