@@ -617,6 +617,7 @@ class MainActivity : ComponentActivity() {
                             githubSkillImportLog = githubSkillImportLog,
                             isImportingGitHubSkill = isImportingGitHubSkill,
                             onImportSkillFromGitHub = viewModel::importSkillFromGitHubRepo,
+                            onAbsorbRepo = viewModel::absorbGitHubRepo,
                             onDeleteSkill = viewModel::deleteSkill,
                             onExportSkillsBackup = viewModel::exportSkillsLibraryBackup,
                             onInspectRepoUrl = viewModel::inspectGitHubRepo,

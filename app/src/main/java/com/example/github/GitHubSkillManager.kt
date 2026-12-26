@@ -416,18 +416,24 @@ class GitHubSkillManager(
     suspend fun triggerYouTubeAutomation(
         topic: String,
         format: String = "shorts",
+        language: String = "hi",
         mode: String = "generate",
         privacyStatus: String = "private",
+        confirmPublic: String = "NO",
         workflowFile: String = "youtube-automation.yml"
     ): GitHubWorkflowResult {
         val cleanFormat = if (format.equals("long", ignoreCase = true)) "long" else "shorts"
+        val cleanLanguage = if (language in setOf("hi", "bho", "hinglish", "en")) language else "hi"
         val cleanMode = if (mode.equals("publish", ignoreCase = true)) "publish" else "generate"
         val cleanPrivacy = if (privacyStatus in setOf("private", "unlisted", "public")) privacyStatus else "private"
+        val cleanConfirm = if (confirmPublic.equals("YES", ignoreCase = true)) "YES" else "NO"
         val inputs = JSONObject()
             .put("topic", topic.trim().take(240).ifBlank { "Trending AI Tech Short" })
             .put("format", cleanFormat)
+            .put("language", cleanLanguage)
             .put("mode", cleanMode)
             .put("privacy_status", cleanPrivacy)
+            .put("confirm_public", cleanConfirm)
             .toString()
         val settings = prefsRepo.readSync()
         val chosenWorkflow = workflowFile.ifBlank { settings.githubWorkflowFile.ifBlank { "youtube-automation.yml" } }

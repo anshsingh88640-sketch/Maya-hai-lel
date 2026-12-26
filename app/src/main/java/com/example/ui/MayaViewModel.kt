@@ -191,6 +191,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val youTubeApiClient = com.example.youtube.YouTubeApiClient(prefsRepo)
     val youTubeGoogleServices = YouTubeGoogleServicesClient(prefsRepo)
     val realGitEngine = com.example.github.RealGitEngine(prefsRepo)
+    val repoAbsorptionEngine = com.example.repos.RepoAbsorptionEngine(workspaceManager, memoryRepo, realGitEngine)
     val embeddedJsEngine = com.example.dev.EmbeddedJsRuntimeEngine()
     val nodeBridge = com.example.dev.NodeMobileBridge(appContext, embeddedJsEngine)
     val localDevRuntime = LocalDevRuntimeEngine(appContext, workspaceManager, realGitEngine, embeddedJsEngine)
@@ -1940,6 +1941,19 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             _isImportingGitHubSkill.value = true
             _githubSkillImportLog.value = "GitHub repo fetch & parse ho raha hai…"
             val res = gitHubSkillManager.importSkillFromRepo(repoUrl)
+            _isImportingGitHubSkill.value = false
+            _githubSkillImportLog.value = res.message
+            _uiState.update { it.copy(hubStatusBanner = res.message) }
+        }
+    }
+
+    fun absorbGitHubRepo(repoUrl: String) {
+        if (_isImportingGitHubSkill.value) return
+        viewModelScope.launch {
+            _isImportingGitHubSkill.value = true
+            _githubSkillImportLog.value = "GitHub repo clone + full code scan ho raha hai…"
+            _uiState.update { it.copy(hubStatusBanner = "GitHub repo absorb ho raha hai…") }
+            val res = repoAbsorptionEngine.absorb(repoUrl)
             _isImportingGitHubSkill.value = false
             _githubSkillImportLog.value = res.message
             _uiState.update { it.copy(hubStatusBanner = res.message) }

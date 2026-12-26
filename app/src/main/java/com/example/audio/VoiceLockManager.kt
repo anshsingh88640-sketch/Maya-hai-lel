@@ -14,7 +14,8 @@ data class VoicePrintSample(
     val bandEnergies: List<Float>,
     val pitchHz: Float,
     val zcr: Float,
-    val rmsEnergy: Float
+    val rmsEnergy: Float,
+    val mfcc: List<Float> = emptyList()
 ) {
     fun toJsonObj(): JSONObject = JSONObject().apply {
         put("index", sampleIndex)
@@ -23,13 +24,18 @@ data class VoicePrintSample(
         put("pitch", pitchHz)
         put("zcr", zcr)
         put("rms", rmsEnergy)
+        put("mfcc", JSONArray().apply { mfcc.forEach { put(it) } })
     }
 
     companion object {
         fun fromJsonObj(obj: JSONObject): VoicePrintSample? = runCatching {
-            val arr = obj.optJSONArray("bands") ?: obj.optJSONArray("mfcc") ?: JSONArray()
+            val arr = obj.optJSONArray("bands") ?: JSONArray()
             val bands = buildList {
                 for (i in 0 until arr.length()) add(arr.getDouble(i).toFloat())
+            }
+            val mfccArr = obj.optJSONArray("mfcc") ?: JSONArray()
+            val mfccList = buildList {
+                for (i in 0 until mfccArr.length()) add(mfccArr.getDouble(i).toFloat())
             }
             VoicePrintSample(
                 sampleIndex = obj.optInt("index", 0),
@@ -37,7 +43,8 @@ data class VoicePrintSample(
                 bandEnergies = bands,
                 pitchHz = obj.optDouble("pitch", 140.0).toFloat(),
                 zcr = obj.optDouble("zcr", obj.optDouble("centroid", 0.08)).toFloat(),
-                rmsEnergy = obj.optDouble("rms", obj.optDouble("energy", 0.05)).toFloat()
+                rmsEnergy = obj.optDouble("rms", obj.optDouble("energy", 0.05)).toFloat(),
+                mfcc = mfccList
             )
         }.getOrNull()
     }
@@ -123,6 +130,38 @@ class VoiceLockManager(context: Context) {
         const val REQUIRED_SAMPLES_COUNT = 3
         const val VERIFICATION_THRESHOLD = 0.68f
         private const val SAMPLE_RATE = 16000
+        private const val FFT_SIZE = 512
+        private const val FRAME_SIZE = 400
+        private const val FRAME_HOP = 160
+        private const val MEL_FILTERS = 26
+        private const val MFCC_COEFFS = 12
+        private const val PRE_EMPHASIS = 0.97f
+
+        private val melFilterBank: Array<FloatArray> by lazy { buildMelFilterBank() }
+
+        private fun hzToMel(hz: Double): Double = 2595.0 * Math.log10(1.0 + hz / 700.0)
+        private fun melToHz(mel: Double): Double = 700.0 * (Math.pow(10.0, mel / 2595.0) - 1.0)
+
+        private fun buildMelFilterBank(): Array<FloatArray> {
+            val lowMel = hzToMel(80.0)
+            val highMel = hzToMel(8000.0)
+            val bins = IntArray(MEL_FILTERS + 2) { i ->
+                val hz = melToHz(lowMel + (highMel - lowMel) * i / (MEL_FILTERS + 1))
+                Math.floor((FFT_SIZE + 1) * hz / SAMPLE_RATE).toInt().coerceIn(0, FFT_SIZE / 2)
+            }
+            return Array(MEL_FILTERS) { m ->
+                FloatArray(FFT_SIZE / 2 + 1) { k ->
+                    val left = bins[m]
+                    val center = bins[m + 1]
+                    val right = bins[m + 2]
+                    when {
+                        k in left until center && center > left -> (k - left).toFloat() / (center - left).toFloat()
+                        k in center until right && right > center -> (right - k).toFloat() / (right - center).toFloat()
+                        else -> 0f
+                    }
+                }
+            }
+        }
 
         val GUIDED_PROMPTS = listOf(
             "Hey Maya, main Ansh bol raha hoon",
@@ -367,20 +406,136 @@ class VoiceLockManager(context: Context) {
             bandEnergies = normalizedBands,
             pitchHz = pitchHz,
             zcr = zcr,
-            rmsEnergy = rms
+            rmsEnergy = rms,
+            mfcc = computeMfcc(samples)
         )
     }
 
+    private fun computeMfcc(samples: FloatArray): List<Float> {
+        if (samples.size < FRAME_SIZE) return emptyList()
+        val acc = DoubleArray(MFCC_COEFFS)
+        var voicedFrames = 0
+        val window = FloatArray(FRAME_SIZE) { i ->
+            (0.54 - 0.46 * Math.cos(2.0 * Math.PI * i / (FRAME_SIZE - 1))).toFloat()
+        }
+        val re = FloatArray(FFT_SIZE)
+        val im = FloatArray(FFT_SIZE)
+        var start = 0
+        while (start + FRAME_SIZE <= samples.size) {
+            var energy = 0.0
+            for (i in 0 until FRAME_SIZE) {
+                val s = samples[start + i]
+                energy += s.toDouble() * s
+            }
+            val frameRms = sqrt(energy / FRAME_SIZE).toFloat()
+            if (frameRms >= 0.012f) {
+                voicedFrames++
+                var prev = samples[start]
+                for (i in 0 until FRAME_SIZE) {
+                    val cur = samples[start + i]
+                    val emph = cur - PRE_EMPHASIS * prev
+                    prev = cur
+                    re[i] = emph * window[i]
+                    im[i] = 0f
+                }
+                for (i in FRAME_SIZE until FFT_SIZE) {
+                    re[i] = 0f
+                    im[i] = 0f
+                }
+                fft(re, im)
+                val logMel = DoubleArray(MEL_FILTERS)
+                for (m in 0 until MEL_FILTERS) {
+                    val filters = melFilterBank[m]
+                    var sum = 0.0
+                    for (k in 0..FFT_SIZE / 2) {
+                        val power = re[k].toDouble() * re[k] + im[k].toDouble() * im[k]
+                        sum += power * filters[k]
+                    }
+                    logMel[m] = kotlin.math.ln(sum + 1e-10)
+                }
+                for (c in 1..MFCC_COEFFS) {
+                    var sum = 0.0
+                    for (m in 0 until MEL_FILTERS) {
+                        sum += logMel[m] * Math.cos(Math.PI * c * (m + 0.5) / MEL_FILTERS)
+                    }
+                    acc[c - 1] += sum
+                }
+            }
+            start += FRAME_HOP
+        }
+        if (voicedFrames == 0) return emptyList()
+        return acc.map { (it / voicedFrames).toFloat() }
+    }
+
+    private fun fft(re: FloatArray, im: FloatArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2.0 * Math.PI / len
+            val wRe = Math.cos(ang).toFloat()
+            val wIm = Math.sin(ang).toFloat()
+            var i = 0
+            while (i < n) {
+                var curRe = 1f
+                var curIm = 0f
+                for (k in 0 until len / 2) {
+                    val uRe = re[i + k]
+                    val uIm = im[i + k]
+                    val vRe = re[i + k + len / 2] * curRe - im[i + k + len / 2] * curIm
+                    val vIm = re[i + k + len / 2] * curIm + im[i + k + len / 2] * curRe
+                    re[i + k] = uRe + vRe
+                    im[i + k] = uIm + vIm
+                    re[i + k + len / 2] = uRe - vRe
+                    im[i + k + len / 2] = uIm - vIm
+                    val nextRe = curRe * wRe - curIm * wIm
+                    curIm = curRe * wIm + curIm * wRe
+                    curRe = nextRe
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+    private fun mfccCosine(a: VoicePrintSample, b: VoicePrintSample): Float? {
+        if (a.mfcc.size < 4 || b.mfcc.size < 4) return null
+        val n = minOf(a.mfcc.size, b.mfcc.size)
+        var dot = 0f
+        var ma = 0f
+        var mb = 0f
+        for (i in 0 until n) {
+            dot += a.mfcc[i] * b.mfcc[i]
+            ma += a.mfcc[i] * a.mfcc[i]
+            mb += b.mfcc[i] * b.mfcc[i]
+        }
+        if (ma <= 1e-6f || mb <= 1e-6f) return null
+        val cosVal = (dot / (sqrt(ma) * sqrt(mb))).coerceIn(-1f, 1f)
+        return (cosVal + 1f) / 2f
+    }
+
     private fun computeSimilarity(a: VoicePrintSample, b: VoicePrintSample): Float {
-        // 1. Pitch closeness (45% weight)
+        // 1. Pitch closeness
         val pitchDiffRatio = abs(a.pitchHz - b.pitchHz) / maxOf(a.pitchHz, b.pitchHz, 80f)
         val pitchScore = (1f - pitchDiffRatio * 1.9f).coerceIn(0f, 1f)
 
-        // 2. ZCR closeness (25% weight)
+        // 2. ZCR closeness
         val zcrDiff = abs(a.zcr - b.zcr) / maxOf(a.zcr, b.zcr, 0.05f)
         val zcrScore = (1f - zcrDiff * 1.4f).coerceIn(0f, 1f)
 
-        // 3. Band energy cosine similarity (30% weight)
+        // 3. Band energy cosine similarity
         val n = minOf(a.bandEnergies.size, b.bandEnergies.size)
         var dot = 0f
         var magA = 0f
@@ -394,6 +549,12 @@ class VoiceLockManager(context: Context) {
             (dot / (sqrt(magA) * sqrt(magB))).coerceIn(0f, 1f)
         } else 0.5f
 
-        return (pitchScore * 0.45f + zcrScore * 0.25f + bandScore * 0.30f).coerceIn(0f, 1f)
+        // 4. MFCC cosine (timbre fingerprint — strongest signal when available)
+        val mfccScore = mfccCosine(a, b)
+        return if (mfccScore != null) {
+            (mfccScore * 0.55f + pitchScore * 0.20f + zcrScore * 0.10f + bandScore * 0.15f).coerceIn(0f, 1f)
+        } else {
+            (pitchScore * 0.45f + zcrScore * 0.25f + bandScore * 0.30f).coerceIn(0f, 1f)
+        }
     }
 }

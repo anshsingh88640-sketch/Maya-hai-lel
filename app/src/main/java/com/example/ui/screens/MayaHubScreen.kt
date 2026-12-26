@@ -302,6 +302,7 @@ fun MayaHubScreen(
     onLoadGhActionsInfo: (String) -> Unit = {},
     onLoadGhRunArtifacts: (String, Long) -> Unit = { _, _ -> },
     onRerunGhFailedJobs: (String, Long) -> Unit = { _, _ -> },
+    onAbsorbRepo: (String) -> Unit = {},
     ytServiceProbes: List<GoogleServiceProbeResult> = emptyList(),
     ytAnalyticsRows: List<YouTubeAnalyticsReportRow> = emptyList(),
     ytComments: List<YouTubeCommentItem> = emptyList(),
@@ -515,7 +516,8 @@ fun MayaHubScreen(
                     onDeepAnalyzeRepo = onDeepAnalyzeGhRepo,
                     onLoadActionsInfo = onLoadGhActionsInfo,
                     onLoadRunArtifacts = onLoadGhRunArtifacts,
-                    onRerunFailedJobs = onRerunGhFailedJobs
+                    onRerunFailedJobs = onRerunGhFailedJobs,
+                    onAbsorbRepo = onAbsorbRepo
                 )
                 MayaHubTab.YOUTUBE_DEPT -> YouTubeDepartmentTabContent(
                     serviceProbes = ytServiceProbes,
