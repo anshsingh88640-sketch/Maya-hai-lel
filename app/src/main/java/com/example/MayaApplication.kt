@@ -45,6 +45,28 @@ class MayaApplication : Application() {
         super.onCreate()
         sanitizeWebViewSeedFiles()
         installCrashGuard()
+        initColabGpuBridge()
+    }
+
+    private fun initColabGpuBridge() {
+        runCatching {
+            val bridge = com.example.cloud.ColabGpuBridgeClient.getInstance { message ->
+                com.example.model.MayaRuntimeBus.recordTranscriptEntry(
+                    isUser = false,
+                    text = message
+                )
+                runCatching {
+                    com.example.service.MayaAssistantService.dispatchAction(
+                        context = applicationContext,
+                        action = com.example.service.MayaAssistantService.ACTION_SPEAK_TEXT,
+                        text = message
+                    )
+                }
+            }
+            bridge.initialize(applicationContext)
+        }.onFailure { err ->
+            Log.w(TAG, "ColabGpuBridgeClient init skipped: ${err.message}")
+        }
     }
 
     /**

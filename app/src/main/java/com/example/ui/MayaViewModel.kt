@@ -162,7 +162,23 @@ data class MayaUiControlState(
     val healthSnapshot: DeviceHealthSnapshot? = null,
     val pendingSensitiveAction: PendingSensitiveAction? = null,
     val isBackupBusy: Boolean = false,
-    val backupStatusMessage: String? = null
+    val backupStatusMessage: String? = null,
+    // Lightweight Cloud Refactor: single Google Cloud Console API Key + Colab/GitHub Worker Bridge
+    val googleCloudApiKey: String = "",
+    val youtubeChannelId: String = "",
+    val googleCloudStatus: String? = null,
+    val isFetchingGoogleStats: Boolean = false,
+    val youtubeTopTopics: List<String> = emptyList(),
+    val youtubeVideoStats: List<com.example.youtube.VideoPerformanceItem> = emptyList(),
+    val remoteWorkerWebhookUrl: String = "",
+    val remoteWorkerStatus: String? = null,
+    val isPingingWorker: Boolean = false,
+    // Automated Daily YouTube Content Pipeline state
+    val isDailyPipelineRunning: Boolean = false,
+    val dailyPipelineProgress: Int = 0,
+    val dailyPipelineStage: String? = null,
+    val dailyPipelineScheduleEnabled: Boolean = false,
+    val channelGrowthInsights: com.example.youtube.ChannelGrowthInsights? = null
 )
 
 class MayaViewModel(application: Application) : AndroidViewModel(application) {
@@ -190,6 +206,11 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val gitHubAutonomousEngine = GitHubAutonomousEngine(prefsRepo, workspaceManager)
     val youTubeApiClient = com.example.youtube.YouTubeApiClient(prefsRepo)
     val youTubeGoogleServices = YouTubeGoogleServicesClient(prefsRepo)
+    val remoteWorkerBridge = com.example.cloud.RemoteWorkerBridgeClient(prefsRepo)
+    val dailyMetadataGenerator = com.example.youtube.DailyVideoMetadataGenerator(apiRouterManager)
+    val galleryVideoDownloader = com.example.youtube.GalleryVideoDownloader(appContext)
+    val readyToUploadStore = com.example.youtube.ReadyToUploadStore(appContext)
+    val readyToUploadItems: StateFlow<List<com.example.youtube.ReadyToUploadItem>> = readyToUploadStore.items
     val realGitEngine = com.example.github.RealGitEngine(prefsRepo)
     val embeddedJsEngine = com.example.dev.EmbeddedJsRuntimeEngine()
     val nodeBridge = com.example.dev.NodeMobileBridge(appContext, embeddedJsEngine)
@@ -621,6 +642,10 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
                 showPersonaQuickBar = false,
                 enrolledVoiceProfiles = freshProfiles,
                 enrolledVoiceSamplesCount = biometricEngine.getEnrolledSamplesCount(),
+                googleCloudApiKey = prefsRepo.getGoogleCloudApiKey(),
+                youtubeChannelId = prefsRepo.getYouTubeChannelId(),
+                remoteWorkerWebhookUrl = remoteWorkerBridge.getWebhookUrl(),
+                dailyPipelineScheduleEnabled = com.example.work.DailyYouTubePipelineWorker.isScheduled(appContext),
                 settingsFeedback = null
             )
         }
@@ -1775,6 +1800,392 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
         _isTestingYouTube.value = false
         _youtubeTestStatus.value = message
         _uiState.update { it.copy(settingsFeedback = message) }
+    }
+
+    fun refreshCloudBridgePrefs() {
+        _uiState.update {
+            it.copy(
+                googleCloudApiKey = prefsRepo.getGoogleCloudApiKey(),
+                youtubeChannelId = prefsRepo.getYouTubeChannelId(),
+                remoteWorkerWebhookUrl = remoteWorkerBridge.getWebhookUrl()
+            )
+        }
+    }
+
+    fun saveGoogleCloudSingleKey(rawKey: String, channelId: String) {
+        val result = prefsRepo.saveGoogleCloudApiKey(rawKey)
+        prefsRepo.saveYouTubeChannelId(channelId)
+        result.onSuccess { savedKey ->
+            val msg = if (savedKey.isBlank()) {
+                "Google Cloud API Key cleared."
+            } else {
+                "Google Cloud Console API Key encrypted & saved ✓"
+            }
+            _uiState.update {
+                it.copy(
+                    googleCloudApiKey = savedKey,
+                    youtubeChannelId = channelId.trim(),
+                    googleCloudStatus = msg,
+                    settingsFeedback = msg
+                )
+            }
+            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            val msg = err.message ?: "Invalid Google Cloud API Key."
+            _uiState.update { it.copy(googleCloudStatus = msg, settingsFeedback = msg) }
+            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun fetchYouTubePerformanceWithSingleKey(apiKeyOverride: String, channelIdOverride: String) {
+        if (_uiState.value.isFetchingGoogleStats) return
+        val cleanChannel = channelIdOverride.trim()
+        val cleanKey = apiKeyOverride.trim()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isFetchingGoogleStats = true,
+                    googleCloudStatus = "YouTube Data API v3 se channel stats fetch ho rahe hain…"
+                )
+            }
+            val res = youTubeApiClient.fetchChannelVideoPerformance(
+                channelIdOrHandle = cleanChannel,
+                overrideApiKey = cleanKey.ifBlank { null },
+                maxVideos = 10
+            )
+            _uiState.update {
+                it.copy(
+                    isFetchingGoogleStats = false,
+                    googleCloudStatus = res.summaryMessage,
+                    youtubeTopTopics = res.topPerformingTopics,
+                    youtubeVideoStats = res.videos,
+                    settingsFeedback = res.summaryMessage
+                )
+            }
+        }
+    }
+
+    fun saveRemoteWorkerWebhook(rawUrl: String) {
+        val result = remoteWorkerBridge.saveWebhookUrl(rawUrl)
+        result.onSuccess { savedUrl ->
+            val msg = if (savedUrl.isBlank()) {
+                "Remote worker webhook cleared."
+            } else {
+                "Colab / GitHub Worker Webhook URL encrypted & saved ✓"
+            }
+            _uiState.update {
+                it.copy(
+                    remoteWorkerWebhookUrl = savedUrl,
+                    remoteWorkerStatus = msg,
+                    settingsFeedback = msg
+                )
+            }
+            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            val msg = err.message ?: "Invalid webhook URL."
+            _uiState.update { it.copy(remoteWorkerStatus = msg, settingsFeedback = msg) }
+            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun pingRemoteWorker(overrideUrl: String) {
+        if (_uiState.value.isPingingWorker) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPingingWorker = true,
+                    remoteWorkerStatus = "Remote Colab / GitHub worker ping ho raha hai…"
+                )
+            }
+            val res = remoteWorkerBridge.pingWorker(overrideUrl.trim().ifBlank { null })
+            _uiState.update {
+                it.copy(
+                    isPingingWorker = false,
+                    remoteWorkerStatus = res.message,
+                    settingsFeedback = res.message
+                )
+            }
+        }
+    }
+
+    fun dispatchRemoteVideoJob(
+        task: com.example.cloud.RemoteWorkerTask,
+        topic: String,
+        format: String = "shorts",
+        language: String = "hinglish"
+    ) {
+        if (_uiState.value.isPingingWorker) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPingingWorker = true,
+                    remoteWorkerStatus = "${task.label} remote worker ko dispatch ho raha hai…"
+                )
+            }
+            val res = remoteWorkerBridge.dispatchTask(
+                task = task,
+                topic = topic,
+                format = format,
+                language = language,
+                channelTopTopics = _uiState.value.youtubeTopTopics,
+                privacyStatus = "private"
+            )
+            _uiState.update {
+                it.copy(
+                    isPingingWorker = false,
+                    remoteWorkerStatus = res.message,
+                    settingsFeedback = res.message
+                )
+            }
+        }
+    }
+
+    /**
+     * Automated Daily YouTube Content Pipeline (NO OAuth auto-upload!):
+     * 1. Fetch channel stats, tags, views, likes & comments via single Google Cloud API key (`AIza...`).
+     * 2. Run self-improvement analyzer -> feed verified insights into next daily script prompt.
+     * 3. Generate unique, humanized, monetization-safe script + 3 titles + SEO description + tags/hashtags.
+     * 4. Submit JSON render job (`auto_upload = false`) to Colab T4 / GitHub worker & poll live progress.
+     * 5. Download finished MP4 directly into Gallery (`Movies/Maya/YYYY-MM-DD_video.mp4`) & save metadata
+     *    in Ready to Upload library with one-tap Copy buttons.
+     */
+    fun runDailyYouTubePipeline(
+        format: String = "shorts",
+        workerEngine: String = "money_printer_turbo",
+        language: String = "hinglish",
+        customTopic: String = ""
+    ) {
+        if (_uiState.value.isDailyPipelineRunning) return
+        viewModelScope.launch {
+            try {
+                _uiState.update {
+                    it.copy(
+                        isDailyPipelineRunning = true,
+                        dailyPipelineProgress = 8,
+                        dailyPipelineStage = "1/5 Analyzing channel videos & audience comments…"
+                    )
+                }
+
+                // Step 1: Fetch real YouTube Data API v3 stats + comments
+                val channelId = prefsRepo.getYouTubeChannelId()
+                val analytics = if (prefsRepo.getGoogleCloudApiKey().isNotBlank() && channelId.isNotBlank()) {
+                    youTubeApiClient.fetchChannelVideoPerformance(channelId, maxVideos = 10)
+                } else {
+                    com.example.youtube.YouTubeChannelAnalytics(
+                        success = false,
+                        summaryMessage = "Using baseline insights (add AIza key + channel handle for live self-improvement)."
+                    )
+                }
+                val commentsByVideo = mutableMapOf<String, List<String>>()
+                analytics.videos.take(3).forEach { v ->
+                    commentsByVideo[v.videoId] = youTubeApiClient.fetchVideoComments(v.videoId, maxResults = 8)
+                }
+                val insights = com.example.youtube.YouTubeAnalyticsSelfImprovementEngine.analyze(analytics, commentsByVideo)
+
+                _uiState.update {
+                    it.copy(
+                        channelGrowthInsights = insights,
+                        youtubeTopTopics = insights.topTopics,
+                        youtubeVideoStats = if (analytics.videos.isNotEmpty()) analytics.videos else it.youtubeVideoStats,
+                        dailyPipelineProgress = 25,
+                        dailyPipelineStage = "2/5 Writing unique humanized script & SEO metadata…"
+                    )
+                }
+
+                // Step 2: Generate unique, monetization-safe daily plan
+                val plan = dailyMetadataGenerator.generateDailyPlan(
+                    insights = insights,
+                    recentTitlesToAvoid = readyToUploadStore.listRecentTitles(),
+                    format = format,
+                    language = language,
+                    workerEngine = workerEngine,
+                    requestedTopic = customTopic
+                )
+
+                val webhookConfigured = remoteWorkerBridge.getWebhookUrl().isNotBlank()
+                if (!webhookConfigured) {
+                    // Save plan-only item so metadata is immediately usable & copyable even before Colab URL is set
+                    readyToUploadStore.upsert(
+                        com.example.youtube.ReadyToUploadItem(
+                            id = plan.id,
+                            dateIso = plan.dateIso,
+                            videoFileName = "${plan.dateIso}_video.mp4",
+                            galleryUri = "",
+                            relativePath = "Movies/Maya/${plan.dateIso}_video.mp4",
+                            titleOptions = plan.titleOptions,
+                            selectedTitle = plan.titleOptions.firstOrNull().orEmpty(),
+                            description = plan.description,
+                            tags = plan.tags,
+                            hashtags = plan.hashtags,
+                            humanizedScript = plan.humanizedScript,
+                            engineUsed = workerEngine,
+                            insightsSummary = insights.summaryLine,
+                            monetizationNote = plan.monetizationSafetyNote,
+                            status = "PLAN_ONLY"
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isDailyPipelineRunning = false,
+                            dailyPipelineProgress = 100,
+                            dailyPipelineStage = "Plan & metadata saved to Ready to Upload ✓ (Add Colab/GitHub Webhook URL to render MP4)"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Step 3: Dispatch render payload to Colab T4 / GitHub worker (auto_upload = false)
+                _uiState.update {
+                    it.copy(
+                        dailyPipelineProgress = 38,
+                        dailyPipelineStage = "3/5 Dispatching render payload to remote GPU worker…"
+                    )
+                }
+                val dispatch = remoteWorkerBridge.submitDailyRenderJob(plan)
+                if (!dispatch.success) {
+                    readyToUploadStore.upsert(
+                        com.example.youtube.ReadyToUploadItem(
+                            id = plan.id,
+                            dateIso = plan.dateIso,
+                            videoFileName = "${plan.dateIso}_video.mp4",
+                            galleryUri = "",
+                            relativePath = "Movies/Maya/${plan.dateIso}_video.mp4",
+                            titleOptions = plan.titleOptions,
+                            selectedTitle = plan.titleOptions.firstOrNull().orEmpty(),
+                            description = plan.description,
+                            tags = plan.tags,
+                            hashtags = plan.hashtags,
+                            humanizedScript = plan.humanizedScript,
+                            engineUsed = workerEngine,
+                            insightsSummary = insights.summaryLine,
+                            monetizationNote = plan.monetizationSafetyNote,
+                            status = "PLAN_ONLY"
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isDailyPipelineRunning = false,
+                            dailyPipelineProgress = 0,
+                            dailyPipelineStage = "Plan saved, but worker dispatch failed: ${dispatch.message}"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Step 4: Poll background job status with live progress bar
+                var downloadUrl = dispatch.artifactUrl
+                if (downloadUrl.isBlank() && dispatch.jobId.isNotBlank()) {
+                    val finalStatus = remoteWorkerBridge.pollUntilComplete(
+                        jobId = dispatch.jobId,
+                        pollIntervalMs = 3_000L,
+                        maxPolls = 100
+                    ) { status ->
+                        val mappedPct = 40 + ((status.progressPercent * 45) / 100)
+                        _uiState.update {
+                            it.copy(
+                                dailyPipelineProgress = mappedPct.coerceIn(40, 85),
+                                dailyPipelineStage = "4/5 Rendering (${status.progressPercent}%): ${status.stageMessage}"
+                            )
+                        }
+                    }
+                    if (!finalStatus.isCompleted || finalStatus.downloadUrl.isBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                isDailyPipelineRunning = false,
+                                dailyPipelineProgress = 0,
+                                dailyPipelineStage = "Remote render did not finish: ${finalStatus.errorMessage.ifBlank { finalStatus.stageMessage }}"
+                            )
+                        }
+                        return@launch
+                    }
+                    downloadUrl = finalStatus.downloadUrl
+                }
+
+                // Step 5: Download MP4 directly into Gallery (Movies/Maya/YYYY-MM-DD_video.mp4)
+                _uiState.update {
+                    it.copy(
+                        dailyPipelineProgress = 88,
+                        dailyPipelineStage = "5/5 Downloading MP4 to Movies/Maya/…"
+                    )
+                }
+                val saved = galleryVideoDownloader.downloadAndSaveToGallery(
+                    downloadUrl = downloadUrl,
+                    dateIso = plan.dateIso
+                ) { dlPct ->
+                    _uiState.update {
+                        it.copy(dailyPipelineProgress = (88 + (dlPct * 12) / 100).coerceIn(88, 100))
+                    }
+                }
+
+                readyToUploadStore.upsert(
+                    com.example.youtube.ReadyToUploadItem(
+                        id = plan.id,
+                        dateIso = plan.dateIso,
+                        videoFileName = saved.displayName.ifBlank { "${plan.dateIso}_video.mp4" },
+                        galleryUri = saved.savedUriString,
+                        relativePath = saved.relativePath.ifBlank { "Movies/Maya/${plan.dateIso}_video.mp4" },
+                        titleOptions = plan.titleOptions,
+                        selectedTitle = plan.titleOptions.firstOrNull().orEmpty(),
+                        description = plan.description,
+                        tags = plan.tags,
+                        hashtags = plan.hashtags,
+                        humanizedScript = plan.humanizedScript,
+                        engineUsed = workerEngine,
+                        insightsSummary = insights.summaryLine,
+                        monetizationNote = plan.monetizationSafetyNote,
+                        status = if (saved.success) "READY_TO_UPLOAD" else "PLAN_ONLY"
+                    )
+                )
+
+                _uiState.update {
+                    it.copy(
+                        isDailyPipelineRunning = false,
+                        dailyPipelineProgress = 100,
+                        dailyPipelineStage = if (saved.success) {
+                            "Ready to Upload ✓ ${saved.relativePath}"
+                        } else {
+                            "Metadata saved, Gallery download failed: ${saved.message}"
+                        }
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isDailyPipelineRunning = false,
+                        dailyPipelineProgress = 0,
+                        dailyPipelineStage = "Pipeline error: ${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleDailyYouTubeSchedule(enabled: Boolean, format: String, engine: String, language: String) {
+        com.example.work.DailyYouTubePipelineWorker.setSchedule(
+            context = appContext,
+            enabled = enabled,
+            format = format,
+            workerEngine = engine,
+            language = language
+        )
+        _uiState.update {
+            it.copy(
+                dailyPipelineScheduleEnabled = enabled,
+                dailyPipelineStage = if (enabled) {
+                    "Daily 24h auto-pipeline enabled (no auto-upload)."
+                } else {
+                    "Daily auto-pipeline paused."
+                }
+            )
+        }
+    }
+
+    fun selectReadyUploadTitle(itemId: String, title: String) {
+        readyToUploadStore.selectTitle(itemId, title)
+    }
+
+    fun deleteReadyUploadItem(itemId: String) {
+        readyToUploadStore.delete(itemId)
     }
 
     fun addCreatorChannel(name: String, niche: String) {

@@ -85,6 +85,9 @@ class MayaToolRouter(
     }
     private val youTubeApiClient by lazy { YouTubeApiClient(prefsRepo) }
     private val freePublicApis by lazy { FreePublicApisClient() }
+    private val apiIntelligence by lazy {
+        com.example.ai.intelligence.ApiIntelligenceManager(context.applicationContext)
+    }
 
     fun abortAllRunningActions(): String {
         chainAbortFlag.set(true)
@@ -664,6 +667,37 @@ class MayaToolRouter(
             "free_api_tech_news" -> freePublicApis.getTopTechNews(args.optInt("limit", 5))
             "free_api_advice" -> freePublicApis.getRandomAdvice()
             "free_api_fact" -> freePublicApis.getFunFact()
+            "api_intelligence_stats" -> apiIntelligence.formatStatsSummary()
+            "api_intelligence_search" -> {
+                val q = args.optString("query", "")
+                val cat = args.optString("category", "")
+                val matches = apiIntelligence.findBestApisForIntent(q, categoryHint = cat, limit = 5)
+                if (matches.isEmpty()) {
+                    "Koi matching keyless HTTPS API nahi mili for '$q'."
+                } else {
+                    matches.joinToString("\n") { m ->
+                        "• [${m.status.name}] ${m.name} (${m.category}, ${m.latencyMs}ms): ${m.url} — ${m.description}"
+                    }
+                }
+            }
+            "api_intelligence_call" -> {
+                val target = args.optString("api_id_or_url", "")
+                val res = apiIntelligence.executeSafeGet(target)
+                if (res.success) {
+                    "${res.apiName.ifBlank { res.url }} (HTTP ${res.httpCode}, ${res.latencyMs}ms${if (res.fromCache) ", cached" else ""}): ${res.bodySnippet.take(500)}"
+                } else {
+                    "API call failed: ${res.error}"
+                }
+            }
+            "api_intelligence_probe" -> {
+                val id = args.optString("api_id", "")
+                val res = apiIntelligence.probeApiHealth(id)
+                if (res.success) {
+                    "Probe OK ✓ ${res.apiName} (HTTP ${res.httpCode}, ${res.latencyMs}ms, json=${res.isJson})"
+                } else {
+                    "Probe FAILED: ${res.error}"
+                }
+            }
 
             else -> "Unknown tool: $name"
         }

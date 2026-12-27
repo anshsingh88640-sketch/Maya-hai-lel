@@ -203,6 +203,9 @@ class SecurePreferencesRepository(
         private const val KEY_GEMINI_SLOT_PREFIX = "INTERNAL_GEMINI_SLOT_"
         private const val KEY_GROQ_SLOT_PREFIX = "INTERNAL_GROQ_SLOT_"
         private const val KEY_OPENROUTER_SLOT_PREFIX = "INTERNAL_OPENROUTER_SLOT_"
+        private const val KEY_GOOGLE_CLOUD_API_KEY_ENCRYPTED = "GOOGLE_CLOUD_API_KEY_ENCRYPTED"
+        private const val KEY_YOUTUBE_CHANNEL_ID = "YOUTUBE_CHANNEL_ID"
+        private const val KEY_REMOTE_WORKER_WEBHOOK_URL_ENCRYPTED = "REMOTE_WORKER_WEBHOOK_URL_ENCRYPTED"
 
         private val sharedState = MutableStateFlow<MayaSettingsData?>(null)
 
@@ -439,6 +442,44 @@ class SecurePreferencesRepository(
             editor.commit()
         }
     }
+
+    /**
+     * Single Google Cloud Console API Key (starts with "AIza...", strictly separate from Gemini/AI Studio keys).
+     * Stored encrypted via AES256-GCM EncryptedSharedPreferences; fails closed if Keystore is unavailable.
+     */
+    fun getGoogleCloudApiKey(): String = cleanKey(readEncryptedString(KEY_GOOGLE_CLOUD_API_KEY_ENCRYPTED))
+
+    fun saveGoogleCloudApiKey(rawKey: String): Result<String> {
+        val cleaned = cleanKey(rawKey)
+        if (cleaned.isEmpty()) {
+            val cleared = writeEncryptedString(KEY_GOOGLE_CLOUD_API_KEY_ENCRYPTED, "")
+            return if (cleared || encryptedPrefsOrNull == null) Result.success("")
+            else Result.failure(IllegalStateException("Could not clear Google Cloud API key."))
+        }
+        if (!cleaned.startsWith("AIza") || cleaned.length < 20) {
+            return Result.failure(
+                IllegalArgumentException("Google Cloud Console API Key must start with 'AIza' (separate from Gemini/AI Studio).")
+            )
+        }
+        val saved = writeEncryptedString(KEY_GOOGLE_CLOUD_API_KEY_ENCRYPTED, cleaned)
+        return if (saved) {
+            Result.success(cleaned)
+        } else {
+            Result.failure(SecurityException("Encrypted vault unavailable — Google Cloud API Key not saved."))
+        }
+    }
+
+    fun getYouTubeChannelId(): String =
+        prefs.getString(KEY_YOUTUBE_CHANNEL_ID, "").orEmpty().trim()
+
+    fun saveYouTubeChannelId(rawId: String): Boolean =
+        prefs.edit().putString(KEY_YOUTUBE_CHANNEL_ID, rawId.trim()).commit()
+
+    fun getRemoteWorkerWebhookUrl(): String =
+        readEncryptedString(KEY_REMOTE_WORKER_WEBHOOK_URL_ENCRYPTED).trim()
+
+    fun saveRemoteWorkerWebhookUrl(rawUrl: String): Boolean =
+        writeEncryptedString(KEY_REMOTE_WORKER_WEBHOOK_URL_ENCRYPTED, rawUrl.trim().trimEnd('/'))
 
     fun getPreferredReplyLanguage(): String =
         prefs.getString("preferred_reply_language", "Hinglish")?.ifBlank { "Hinglish" } ?: "Hinglish"

@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
                 val isFetchingGitHubRepos by viewModel.isFetchingGitHubRepos.collectAsStateWithLifecycle()
                 val youtubeTestStatus by viewModel.youtubeTestStatus.collectAsStateWithLifecycle()
                 val isTestingYouTube by viewModel.isTestingYouTube.collectAsStateWithLifecycle()
+                val readyToUploadItems by viewModel.readyToUploadItems.collectAsStateWithLifecycle()
                 val githubSkillImportLog by viewModel.githubSkillImportLog.collectAsStateWithLifecycle()
                 val isImportingGitHubSkill by viewModel.isImportingGitHubSkill.collectAsStateWithLifecycle()
                 val evaluatedRepos by viewModel.evaluatedRepos.collectAsStateWithLifecycle()
@@ -773,6 +774,18 @@ class MainActivity : ComponentActivity() {
                             onConnectYouTubeGoogle = connectYouTubeWithGoogle,
                             onSaveYouTubeApi = viewModel::saveYouTubeApiSettings,
                             onTestYouTubeConnection = viewModel::testYouTubeAndLearnAnalytics,
+                            onSaveGoogleCloudKey = viewModel::saveGoogleCloudSingleKey,
+                            onFetchGoogleCloudStats = viewModel::fetchYouTubePerformanceWithSingleKey,
+                            onSaveRemoteWorkerWebhook = viewModel::saveRemoteWorkerWebhook,
+                            onPingRemoteWorker = viewModel::pingRemoteWorker,
+                            onDispatchRemoteWorkerTask = { task, topic ->
+                                viewModel.dispatchRemoteVideoJob(task = task, topic = topic)
+                            },
+                            readyToUploadItems = readyToUploadItems,
+                            onGenerateDailyVideo = viewModel::runDailyYouTubePipeline,
+                            onToggleDailySchedule = viewModel::toggleDailyYouTubeSchedule,
+                            onSelectReadyTitle = viewModel::selectReadyUploadTitle,
+                            onDeleteReadyItem = viewModel::deleteReadyUploadItem,
                             onGrantAllPermissions = grantAllPermissions,
                             onRequestDeviceAdmin = requestDeviceAdmin,
                             onOpenAccessibilitySettings = openAccessibilitySettings,

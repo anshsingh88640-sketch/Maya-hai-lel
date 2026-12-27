@@ -58,7 +58,6 @@ import androidx.compose.material.icons.rounded.SentimentVerySatisfied
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolunteerActivism
-import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -255,7 +254,6 @@ fun MayaMainScreen(
                 snapshot = snapshot,
                 onTapStatusPill = onTogglePersonaQuickBar,
                 onTapWhiteboard = onToggleWhiteboard,
-                onTapHub = onToggleHub,
                 onTapSettings = onToggleSettings,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -436,7 +434,6 @@ private fun MayaTopBar(
     snapshot: MayaLiveSnapshot,
     onTapStatusPill: () -> Unit,
     onTapWhiteboard: () -> Unit,
-    onTapHub: () -> Unit,
     onTapSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -546,26 +543,7 @@ private fun MayaTopBar(
                 )
             }
 
-            // 2. Maya Hub Button -> Skills, Memory, Creator, Docs, Scheduler, Apps, Health
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MidnightIndigoCard)
-                    .border(1.dp, StatusGreen.copy(alpha = 0.75f), CircleShape)
-                    .clickable(onClick = onTapHub)
-                    .testTag("maya_hub_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Widgets,
-                    contentDescription = "Open Maya Hub",
-                    tint = StatusGreen,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            // 3. Cyan Gear/Settings Button -> Minimal Settings Screen
+            // 2. Cyan Gear/Settings Button -> Minimal Settings Screen
             Box(
                 modifier = Modifier
                     .size(48.dp)

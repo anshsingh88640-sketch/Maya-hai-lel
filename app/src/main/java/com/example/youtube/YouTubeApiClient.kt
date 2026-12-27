@@ -19,6 +19,16 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+data class VideoPerformanceItem(
+    val videoId: String,
+    val title: String,
+    val viewCount: Long,
+    val likeCount: Long,
+    val tags: List<String>,
+    val publishedAt: String,
+    val commentCount: Long = 0L
+)
+
 data class YouTubeChannelAnalytics(
     val success: Boolean,
     val channelTitle: String = "",
@@ -26,6 +36,8 @@ data class YouTubeChannelAnalytics(
     val viewCount: Long = 0L,
     val videoCount: Long = 0L,
     val topRecentTitles: List<String> = emptyList(),
+    val videos: List<VideoPerformanceItem> = emptyList(),
+    val topPerformingTopics: List<String> = emptyList(),
     val summaryMessage: String
 )
 
@@ -79,10 +91,151 @@ class YouTubeApiClient(
         prefsRepo.saveEncryptedCustomSecret(SLOT_OAUTH_ACCESS_TOKEN, oauthAccessToken.trim())
     }
 
-    fun getSavedDataApiKey(): String = prefsRepo.getEncryptedCustomSecret(SLOT_DATA_API_KEY)
+    fun getSavedDataApiKey(): String =
+        prefsRepo.getGoogleCloudApiKey().ifBlank { prefsRepo.getEncryptedCustomSecret(SLOT_DATA_API_KEY) }
     fun getSavedOAuthClientId(): String = prefsRepo.getEncryptedCustomSecret(SLOT_OAUTH_CLIENT_ID)
     fun getSavedOAuthAccessToken(): String = prefsRepo.getEncryptedCustomSecret(SLOT_OAUTH_ACCESS_TOKEN)
     fun getCachedAnalyticsSummary(): String = prefsRepo.getEncryptedCustomSecret(SLOT_CACHED_ANALYTICS)
+
+    /**
+     * Single-key YouTube Data API v3 analytics fetcher:
+     * Fetches channel stats + previous video titles, tags, view counts, and top-performing topics.
+     * Uses the single Google Cloud Console API Key (starts with "AIza...") — supports channel ID ("UC...")
+     * or handle ("@mychannel").
+     */
+    suspend fun fetchChannelVideoPerformance(
+        channelIdOrHandle: String,
+        overrideApiKey: String? = null,
+        maxVideos: Int = 10
+    ): YouTubeChannelAnalytics = withContext(Dispatchers.IO) {
+        val apiKey = (overrideApiKey ?: getSavedDataApiKey()).trim()
+        if (apiKey.isEmpty()) {
+            return@withContext YouTubeChannelAnalytics(
+                success = false,
+                summaryMessage = "Settings mein apna Google Cloud Console API Key (AIza...) save karein."
+            )
+        }
+        val target = channelIdOrHandle.trim().ifBlank { prefsRepo.getYouTubeChannelId().trim() }
+        if (target.isEmpty()) {
+            return@withContext fetchChannelAnalytics(overrideApiKey = apiKey)
+        }
+        val queryParam = if (target.startsWith("@")) "forHandle=${encode(target)}" else "id=${encode(target)}"
+        val channelUrl = "$apiRoot/channels?part=snippet,statistics,contentDetails&$queryParam&key=${encode(apiKey)}"
+
+        runCatching {
+            val chReq = Request.Builder().url(channelUrl).get().header("Accept", "application/json").build()
+            client.newCall(chReq).execute().use { chRes ->
+                if (!chRes.isSuccessful) {
+                    return@withContext YouTubeChannelAnalytics(false, summaryMessage = "YouTube Data API error (HTTP ${chRes.code}).")
+                }
+                val item = JSONObject(chRes.body?.string().orEmpty()).optJSONArray("items")?.optJSONObject(0)
+                    ?: return@withContext YouTubeChannelAnalytics(false, summaryMessage = "Channel '$target' nahi mila.")
+                val chTitle = item.optJSONObject("snippet")?.optString("title").orEmpty().ifBlank { target }
+                val chStats = item.optJSONObject("statistics") ?: JSONObject()
+                val subs = chStats.optString("subscriberCount").toLongOrNull() ?: 0L
+                val totalViews = chStats.optString("viewCount").toLongOrNull() ?: 0L
+                val totalVideos = chStats.optString("videoCount").toLongOrNull() ?: 0L
+                val uploadsPlaylistId = item.optJSONObject("contentDetails")
+                    ?.optJSONObject("relatedPlaylists")?.optString("uploads").orEmpty()
+
+                val videoIds = if (uploadsPlaylistId.isNotBlank()) {
+                    val plUrl = "$apiRoot/playlistItems?part=snippet,contentDetails&maxResults=${maxVideos.coerceIn(1, 25)}&playlistId=${encode(uploadsPlaylistId)}&key=${encode(apiKey)}"
+                    client.newCall(Request.Builder().url(plUrl).get().build()).execute().use { plRes ->
+                        if (plRes.isSuccessful) {
+                            val arr = JSONObject(plRes.body?.string().orEmpty()).optJSONArray("items") ?: JSONArray()
+                            (0 until arr.length()).mapNotNull { i ->
+                                arr.optJSONObject(i)?.optJSONObject("contentDetails")?.optString("videoId")?.takeIf { it.isNotBlank() }
+                            }
+                        } else emptyList()
+                    }
+                } else emptyList()
+
+                val videoItems = if (videoIds.isNotEmpty()) {
+                    val vUrl = "$apiRoot/videos?part=snippet,statistics&id=${encode(videoIds.joinToString(","))}&key=${encode(apiKey)}"
+                    client.newCall(Request.Builder().url(vUrl).get().build()).execute().use { vRes ->
+                        if (vRes.isSuccessful) {
+                            val arr = JSONObject(vRes.body?.string().orEmpty()).optJSONArray("items") ?: JSONArray()
+                            (0 until arr.length()).mapNotNull { i ->
+                                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                                val sn = o.optJSONObject("snippet") ?: JSONObject()
+                                val st = o.optJSONObject("statistics") ?: JSONObject()
+                                val tagsArr = sn.optJSONArray("tags") ?: JSONArray()
+                                VideoPerformanceItem(
+                                    videoId = o.optString("id"),
+                                    title = sn.optString("title"),
+                                    viewCount = st.optString("viewCount").toLongOrNull() ?: 0L,
+                                    likeCount = st.optString("likeCount").toLongOrNull() ?: 0L,
+                                    tags = (0 until tagsArr.length()).mapNotNull { t -> tagsArr.optString(t).takeIf { it.isNotBlank() } },
+                                    publishedAt = sn.optString("publishedAt"),
+                                    commentCount = st.optString("commentCount").toLongOrNull() ?: 0L
+                                )
+                            }.sortedByDescending { it.viewCount }
+                        } else emptyList()
+                    }
+                } else emptyList()
+
+                val topTopics = videoItems
+                    .flatMap { v -> if (v.tags.isNotEmpty()) v.tags else listOf(v.title.take(40)) }
+                    .groupingBy { it.lowercase(Locale.ROOT) }
+                    .eachCount()
+                    .entries.sortedByDescending { it.value }
+                    .take(5)
+                    .map { it.key }
+
+                val summary = "$chTitle: ${String.format(Locale.US, "%,d", subs)} subs • ${String.format(Locale.US, "%,d", totalViews)} views • ${videoItems.size} videos analyzed."
+                prefsRepo.saveEncryptedCustomSecret(SLOT_CACHED_ANALYTICS, summary.take(500))
+                YouTubeChannelAnalytics(
+                    success = true,
+                    channelTitle = chTitle,
+                    subscriberCount = subs,
+                    viewCount = totalViews,
+                    videoCount = totalVideos,
+                    topRecentTitles = videoItems.take(5).map { it.title },
+                    videos = videoItems,
+                    topPerformingTopics = topTopics,
+                    summaryMessage = "YouTube Data API v3 ✓ $summary"
+                )
+            }
+        }.getOrElse { err ->
+            YouTubeChannelAnalytics(false, summaryMessage = "YouTube Data API error: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Fetches top audience comments for a video via YouTube Data API v3 (`commentThreads`)
+     * using the single Google Cloud Console API Key (`AIza...`).
+     * Gracefully returns emptyList() when comments are disabled (403) or unreachable.
+     */
+    suspend fun fetchVideoComments(
+        videoId: String,
+        overrideApiKey: String? = null,
+        maxResults: Int = 10
+    ): List<String> = withContext(Dispatchers.IO) {
+        val cleanVideoId = videoId.trim()
+        val apiKey = (overrideApiKey ?: getSavedDataApiKey()).trim()
+        if (cleanVideoId.isEmpty() || apiKey.isEmpty()) return@withContext emptyList()
+
+        val url = "$apiRoot/commentThreads?part=snippet&videoId=${encode(cleanVideoId)}" +
+            "&order=relevance&maxResults=${maxResults.coerceIn(1, 20)}&textFormat=plainText&key=${encode(apiKey)}"
+
+        runCatching {
+            val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext emptyList()
+                val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("items") ?: return@withContext emptyList()
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)
+                        ?.optJSONObject("snippet")
+                        ?.optJSONObject("topLevelComment")
+                        ?.optJSONObject("snippet")
+                        ?.optString("textDisplay")
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.take(220)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 
     /**
      * Fetches real YouTube channel statistics & recent uploads.

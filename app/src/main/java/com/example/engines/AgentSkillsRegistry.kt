@@ -1,5 +1,7 @@
 package com.example.engines
 
+import com.example.ai.EmbeddedSkillPromptTemplates
+import com.example.ai.SkillPromptSource
 import com.example.db.SkillLibraryEntity
 import org.json.JSONArray
 import java.util.Locale
@@ -314,6 +316,66 @@ object AgentSkillsRegistry {
             dependencies = listOf("NaturalLanguageHumanizer"),
             apiRequirement = "OFFLINE",
             promptTemplate = "Keep spoken answers short (1-3 crisp sentences), warm, and free of markdown asterisks or raw code symbols."
+        ),
+        AgentSkillSpec(
+            skillId = "skill_embedded_${SkillPromptSource.AWESOME_CLAUDE_SKILLS.id}",
+            name = "Skill Router (awesome-claude-skills)",
+            domain = SkillDomain.AUTOMATION,
+            version = "1.0.0",
+            description = "Lightweight routing & tool-use protocol adapted from ${SkillPromptSource.AWESOME_CLAUDE_SKILLS.repoRef}.",
+            triggerKeywords = EmbeddedSkillPromptTemplates.SKILL_ROUTING_TOOL_USE.triggerKeywords,
+            requiredPermissions = emptyList(),
+            dependencies = listOf("ApiRouterManager"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = EmbeddedSkillPromptTemplates.SKILL_ROUTING_TOOL_USE.systemPrompt
+        ),
+        AgentSkillSpec(
+            skillId = "skill_embedded_${SkillPromptSource.ECC_AGENT_EXECUTION.id}",
+            name = "Structured Execution & Recovery (ECC)",
+            domain = SkillDomain.PROBLEM_SOLVING,
+            version = "1.0.0",
+            description = "5-gate execution & bounded error recovery adapted from ${SkillPromptSource.ECC_AGENT_EXECUTION.repoRef}.",
+            triggerKeywords = EmbeddedSkillPromptTemplates.STRUCTURED_AGENT_RECOVERY.triggerKeywords,
+            requiredPermissions = emptyList(),
+            dependencies = listOf("ApiRouterManager"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = EmbeddedSkillPromptTemplates.STRUCTURED_AGENT_RECOVERY.systemPrompt
+        ),
+        AgentSkillSpec(
+            skillId = "skill_embedded_${SkillPromptSource.AWS_AGENT_TEAM.id}",
+            name = "Multi-Role Team (Research→Script→Review)",
+            domain = SkillDomain.YOUTUBE,
+            version = "1.0.0",
+            description = "Sequential 3-role planning workflow adapted from ${SkillPromptSource.AWS_AGENT_TEAM.repoRef}.",
+            triggerKeywords = EmbeddedSkillPromptTemplates.MULTI_ROLE_AGENT_TEAM.triggerKeywords,
+            requiredPermissions = emptyList(),
+            dependencies = listOf("YouTubeApiClient"),
+            apiRequirement = "GEMINI",
+            promptTemplate = EmbeddedSkillPromptTemplates.MULTI_ROLE_AGENT_TEAM.systemPrompt
+        ),
+        AgentSkillSpec(
+            skillId = "skill_embedded_${SkillPromptSource.BLADER_HUMANIZER.id}",
+            name = "Creator Script Humanizer (blader)",
+            domain = SkillDomain.WRITING,
+            version = "1.0.0",
+            description = "Natural human script/title/description rewriter adapted from ${SkillPromptSource.BLADER_HUMANIZER.repoRef}.",
+            triggerKeywords = EmbeddedSkillPromptTemplates.HUMANIZER_EDITOR.triggerKeywords,
+            requiredPermissions = emptyList(),
+            dependencies = listOf("NaturalLanguageHumanizer"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = EmbeddedSkillPromptTemplates.HUMANIZER_EDITOR.systemPrompt
+        ),
+        AgentSkillSpec(
+            skillId = "skill_embedded_${SkillPromptSource.AWESOME_CLAUDE_VIDEO_SKILLS.id}",
+            name = "Video Retention & Monetization Guard",
+            domain = SkillDomain.YOUTUBE,
+            version = "1.0.0",
+            description = "Hook writing, pacing, retention structure, and policy-safe checks adapted from ${SkillPromptSource.AWESOME_CLAUDE_VIDEO_SKILLS.repoRef}.",
+            triggerKeywords = EmbeddedSkillPromptTemplates.VIDEO_RETENTION_MONETIZATION.triggerKeywords,
+            requiredPermissions = emptyList(),
+            dependencies = listOf("YouTubeApiClient"),
+            apiRequirement = "OFFLINE",
+            promptTemplate = EmbeddedSkillPromptTemplates.VIDEO_RETENTION_MONETIZATION.systemPrompt
         )
     )
 

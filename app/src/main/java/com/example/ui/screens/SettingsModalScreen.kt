@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -134,6 +135,16 @@ fun SettingsModalScreen(
     onConnectYouTubeGoogle: () -> Unit = {},
     onSaveYouTubeApi: (apiKey: String, clientId: String, accessToken: String) -> Unit = { _, _, _ -> },
     onTestYouTubeConnection: (apiKey: String, accessToken: String) -> Unit = { _, _ -> },
+    onSaveGoogleCloudKey: (apiKey: String, channelId: String) -> Unit = { _, _ -> },
+    onFetchGoogleCloudStats: (apiKey: String, channelId: String) -> Unit = { _, _ -> },
+    onSaveRemoteWorkerWebhook: (url: String) -> Unit = {},
+    onPingRemoteWorker: (url: String) -> Unit = {},
+    onDispatchRemoteWorkerTask: (task: com.example.cloud.RemoteWorkerTask, topic: String) -> Unit = { _, _ -> },
+    readyToUploadItems: List<com.example.youtube.ReadyToUploadItem> = emptyList(),
+    onGenerateDailyVideo: (format: String, engine: String, language: String, customTopic: String) -> Unit = { _, _, _, _ -> },
+    onToggleDailySchedule: (enabled: Boolean, format: String, engine: String, language: String) -> Unit = { _, _, _, _ -> },
+    onSelectReadyTitle: (itemId: String, title: String) -> Unit = { _, _ -> },
+    onDeleteReadyItem: (itemId: String) -> Unit = {},
     onGrantAllPermissions: () -> Unit = {},
     onRequestDeviceAdmin: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -508,35 +519,40 @@ fun SettingsModalScreen(
                 }
             }
 
-            // 5b. Encrypted Multi-Provider API Key Slots (Settings Only, Collapsed & Masked by Default)
-            ApiKeySlotsSettingsCard(
-                settings = settings,
-                onSaveApiKeySlots = onSaveApiKeySlots
+            // 5b. SINGLE Google Cloud Console API Key Slot (AIza..., separate from Gemini/AI Studio)
+            GoogleCloudSingleKeyCard(
+                savedApiKey = uiState.googleCloudApiKey,
+                savedChannelId = uiState.youtubeChannelId,
+                statusText = uiState.googleCloudStatus,
+                isBusy = uiState.isFetchingGoogleStats,
+                topTopics = uiState.youtubeTopTopics,
+                videoStats = uiState.youtubeVideoStats,
+                onSave = onSaveGoogleCloudKey,
+                onFetchChannelStats = onFetchGoogleCloudStats
             )
 
-            // 5c. Encrypted GitHub Personal Access Token (PAT) & Optional Auto-Detect Repo
-            GitHubAutomationSettingsCard(
-                settings = settings,
-                testStatus = githubTestStatus,
-                isTesting = isTestingGitHub,
-                repos = githubRepos,
-                isFetchingRepos = isFetchingGitHubRepos,
-                onSaveGitHubConfig = onSaveGitHubConfig,
-                onTestConnection = onTestGitHubConnection,
-                onFetchRepos = onFetchGitHubRepos,
-                onSelectRepo = onSelectGitHubRepo
+            // 5c. Hidden/Collapsible Colab T4 / GitHub Actions Worker Bridge
+            RemoteWorkerBridgeCard(
+                savedWebhookUrl = uiState.remoteWorkerWebhookUrl,
+                statusText = uiState.remoteWorkerStatus,
+                isBusy = uiState.isPingingWorker,
+                onSaveUrl = onSaveRemoteWorkerWebhook,
+                onPingWorker = onPingRemoteWorker,
+                onDispatchTask = onDispatchRemoteWorkerTask
             )
 
-            // 5d. One-Tap Google OAuth YouTube Connect + Optional Manual Keys
-            YouTubeApiSettingsCard(
-                initialApiKey = youtubeApiKey,
-                initialClientId = youtubeClientId,
-                initialAccessToken = youtubeAccessToken,
-                statusText = youtubeStatus,
-                isTesting = isTestingYouTube,
-                onConnectWithGoogle = onConnectYouTubeGoogle,
-                onSave = onSaveYouTubeApi,
-                onTestAndLearn = onTestYouTubeConnection
+            // 5d. Automated Daily YouTube Content Pipeline & Ready to Upload Library (NO Auto-Upload)
+            DailyYouTubePipelineCard(
+                insights = uiState.channelGrowthInsights,
+                isRunning = uiState.isDailyPipelineRunning,
+                progressPercent = uiState.dailyPipelineProgress,
+                stageMessage = uiState.dailyPipelineStage,
+                dailyScheduleEnabled = uiState.dailyPipelineScheduleEnabled,
+                readyItems = readyToUploadItems,
+                onGenerateToday = onGenerateDailyVideo,
+                onToggleDailySchedule = onToggleDailySchedule,
+                onSelectTitle = onSelectReadyTitle,
+                onDeleteItem = onDeleteReadyItem
             )
 
             // 6. Gaming Mode / Total Shutdown (Settings Only)
@@ -1164,3 +1180,288 @@ private fun MaskedKeySlotField(
     )
 }
 
+/**
+ * SINGLE Google Cloud Console API Key card (`AIza...`, strictly separate from Gemini/AI Studio keys).
+ * Powers YouTube Data API v3 analytics (titles, tags, view counts, likes, and top-performing topics).
+ */
+@Composable
+private fun GoogleCloudSingleKeyCard(
+    savedApiKey: String,
+    savedChannelId: String,
+    statusText: String?,
+    isBusy: Boolean,
+    topTopics: List<String>,
+    videoStats: List<com.example.youtube.VideoPerformanceItem>,
+    onSave: (apiKey: String, channelId: String) -> Unit,
+    onFetchChannelStats: (apiKey: String, channelId: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var apiKeyDraft by remember(savedApiKey) { mutableStateOf(savedApiKey) }
+    var channelIdDraft by remember(savedChannelId) { mutableStateOf(savedChannelId) }
+    val hasKey = savedApiKey.isNotBlank()
+
+    SettingsCard(
+        title = "Google Cloud Console API Key",
+        icon = Icons.Rounded.Key,
+        accentColor = if (hasKey) StatusGreen else colors.primary
+    ) {
+        Text(
+            text = "Single encrypted key slot (starts with \"AIza...\", separate from Gemini/AI Studio keys). Used for YouTube Data API v3 analytics & enabled Google APIs.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        MaskedKeySlotField(
+            label = "Google Cloud API Key (AIza...)",
+            value = apiKeyDraft,
+            onValueChange = { apiKeyDraft = it },
+            testTag = "google_cloud_single_api_key_input"
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = channelIdDraft,
+            onValueChange = { channelIdDraft = it },
+            label = { Text("YouTube Channel Handle / ID (@handle or UC...)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("youtube_channel_id_input")
+        )
+
+        if (!statusText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (statusText.contains("✓") || statusText.contains("stats", ignoreCase = true)) {
+                    StatusGreen
+                } else {
+                    colors.onSurfaceVariant
+                },
+                modifier = Modifier.testTag("google_cloud_status_text")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onSave(apiKeyDraft, channelIdDraft) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("save_google_cloud_key_button")
+            ) {
+                Text("Save Key")
+            }
+            Button(
+                onClick = { onFetchChannelStats(apiKeyDraft, channelIdDraft) },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1.25f)
+                    .height(48.dp)
+                    .testTag("fetch_youtube_stats_button")
+            ) {
+                Text(if (isBusy) "Fetching…" else "Fetch Channel Stats")
+            }
+        }
+
+        if (topTopics.isNotEmpty() || videoStats.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (topTopics.isNotEmpty()) {
+                    Text(
+                        text = "Top Topics: ${topTopics.take(5).joinToString(" • ")}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
+                    )
+                }
+                videoStats.take(4).forEach { v ->
+                    Text(
+                        text = "• ${v.title} — ${v.viewCount} views · ${v.likeCount} likes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hidden / collapsible remote worker bridge config for Google Colab (Tesla T4 GPU)
+ * and GitHub Actions webhooks. Heavy video tasks dispatch strictly here — never on-device.
+ */
+@Composable
+private fun RemoteWorkerBridgeCard(
+    savedWebhookUrl: String,
+    statusText: String?,
+    isBusy: Boolean,
+    onSaveUrl: (url: String) -> Unit,
+    onPingWorker: (url: String) -> Unit,
+    onDispatchTask: (task: com.example.cloud.RemoteWorkerTask, topic: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    var urlDraft by remember(savedWebhookUrl) { mutableStateOf(savedWebhookUrl) }
+    var topicDraft by remember { mutableStateOf("") }
+    val hasUrl = savedWebhookUrl.isNotBlank()
+
+    SettingsCard(
+        title = "Colab / GitHub Worker Bridge",
+        icon = Icons.Rounded.Cloud,
+        accentColor = if (hasUrl) StatusGreen else colors.secondary
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceVariant)
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp)
+                .testTag("toggle_remote_worker_section"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (hasUrl) "Remote Worker Connected (HTTPS)" else "Configure Worker Webhook (Hidden)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurface
+                )
+                Text(
+                    text = "Offloads MoneyPrinterTurbo, ShortGPT, clips-studio & Coqui TTS to Tesla T4 GPU",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse worker bridge" else "Expand worker bridge",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = { urlDraft = it },
+                    label = { Text("Colab / GitHub Worker Webhook URL (HTTPS)") },
+                    placeholder = { Text("https://xxxx.ngrok-free.app") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("remote_worker_webhook_input")
+                )
+
+                if (!statusText.isNullOrBlank()) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (statusText.contains("✓") || statusText.contains("OK", ignoreCase = true)) {
+                            StatusGreen
+                        } else {
+                            colors.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("remote_worker_status_text")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSaveUrl(urlDraft) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("save_remote_worker_url_button")
+                    ) {
+                        Text("Save URL")
+                    }
+                    Button(
+                        onClick = { onPingWorker(urlDraft) },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("ping_remote_worker_button")
+                    ) {
+                        Text(if (isBusy) "Pinging…" else "Ping Worker")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = topicDraft,
+                    onValueChange = { topicDraft = it },
+                    label = { Text("Video Topic for Remote Dispatch") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("remote_worker_topic_input")
+                )
+
+                val remoteTasks = listOf(
+                    com.example.cloud.RemoteWorkerTask.MONEY_PRINTER_TURBO,
+                    com.example.cloud.RemoteWorkerTask.SHORT_GPT,
+                    com.example.cloud.RemoteWorkerTask.CLIPS_STUDIO,
+                    com.example.cloud.RemoteWorkerTask.COQUI_TTS
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    remoteTasks.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { task ->
+                                OutlinedButton(
+                                    onClick = {
+                                        onDispatchTask(
+                                            task,
+                                            topicDraft.trim().ifBlank { "Trending creator topic" }
+                                        )
+                                    },
+                                    enabled = !isBusy && hasUrl,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("dispatch_${task.id}_button")
+                                ) {
+                                    Text(
+                                        text = task.label.substringBefore(" ("),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
